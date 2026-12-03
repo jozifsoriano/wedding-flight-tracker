@@ -170,6 +170,21 @@ table.data details summary { cursor: pointer; color: var(--accent); }
 .status-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .status-grid div b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
 
+label.stack { display: grid; gap: 5px; color: var(--text-2); font-size: 13px; }
+textarea {
+  width: 100%; min-width: 0; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px; resize: vertical;
+}
+pre.code {
+  background: var(--surface-2); border-radius: 8px; padding: 10px; margin: 8px 0; overflow-x: auto;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word;
+}
+#import-help summary, #tab-import details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+#tab-import details { margin-bottom: 10px; }
+#import-results h3 { margin: 14px 0 6px; font-size: 15px; }
+#import-results ul { margin: 4px 0; padding-left: 20px; font-size: 13px; }
+#import-results .ok { color: var(--good); }
+
 @media (max-width: 560px) {
   .top { position: static; }
   .grid { grid-template-columns: 1fr; }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wedding Flights</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
-<link rel="stylesheet" href="/static/style.css?v=5">
+<link rel="stylesheet" href="/static/style.css?v=6">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
 <body>
@@ -28,6 +28,7 @@
     <button role="tab" data-tab="history">Price history</button>
     <button role="tab" data-tab="ideas">Honeymoon ideas</button>
     <button role="tab" data-tab="add-city">Add a city</button>
+    <button role="tab" data-tab="import">Import</button>
     <button role="tab" data-tab="slicktrip">SlickTrip prices</button>
     <button role="tab" data-tab="searches">Searches</button>
     <button role="tab" data-tab="ask">Ask Claude</button>
@@ -97,6 +98,56 @@
     </div>
   </section>
 
+  <section id="tab-import" class="tab" hidden>
+    <div class="panel">
+      <h2>Bulk import</h2>
+      <p class="muted">Add many cities and flight searches at once from data exported by a Claude chat. Each item is checked on its own; duplicates and invalid items are skipped with a reason, and nothing is written until you click Import.</p>
+      <label class="stack">Paste JSON or CSV from your Claude chat
+        <textarea id="import-text" rows="12" maxlength="262144" spellcheck="false" placeholder='{"destinations": [...], "searches": [...]}'></textarea>
+      </label>
+      <div class="form-actions">
+        <label class="file-pick small muted">Or load a file <input id="import-file" type="file" accept=".json,.csv,.txt,text/plain,text/csv,application/json"></label>
+      </div>
+      <div class="form-actions">
+        <button id="import-preview" class="btn ghost" type="button">Preview</button>
+        <button id="import-go" class="btn" type="button">Import</button>
+        <span id="import-msg" class="muted small" role="status"></span>
+      </div>
+      <div id="import-results" aria-live="polite"></div>
+    </div>
+    <div class="panel">
+      <details id="import-help">
+        <summary>Format help</summary>
+        <p class="muted small">JSON: an object with <code>destinations</code> and/or <code>searches</code> (or a bare array of destinations). Airports can be a list or <code>"HND;NRT"</code>. A search's <code>id</code> is made from its name if missing. Code fences and chatter around the JSON are ignored.</p>
+<pre class="code" id="import-example">{
+  "destinations": [
+    {"name": "Seoul", "country": "South Korea", "airports": ["ICN", "GMP"],
+     "start_date": "2027-03-15", "end_date": "2027-03-19", "extended_stay": true}
+  ],
+  "searches": [
+    {"name": "Open jaw Tokyo", "shape": "multi-city", "cabin": "business", "travelers": 2,
+     "legs": [{"origin": "DFW", "destination": "DAD", "date": "2027-03-05"},
+              {"origin": "TYOA", "destination": "DFW", "date": "2027-03-19"}],
+     "note": "optional"}
+  ]
+}</pre>
+        <p class="muted small">CSV (header row required; paste both kinds separated by a blank line). Searches take one row per leg; rows sharing a <code>search_id</code> form one search.</p>
+<pre class="code">name,country,airports,start_date,end_date,extended_stay
+search_id,name,shape,cabin,travelers,origin,destination,date,note</pre>
+        <p class="muted small">Limits: 30 app-added cities, 20 app-added searches, 256 KB per import.</p>
+      </details>
+      <details>
+        <summary>Prompt to paste into Claude</summary>
+        <p class="muted small">Paste this at the end of a chat, then copy Claude's answer into the box above.</p>
+<pre class="code" id="import-prompt">Output the destinations and flight searches we agreed on as JSON in this format, and nothing else:
+{"destinations": [{"name": "Seoul", "country": "South Korea", "airports": ["ICN"], "start_date": "YYYY-MM-DD (leave the wedding city)", "end_date": "YYYY-MM-DD (leave the destination for home)", "extended_stay": true}],
+ "searches": [{"name": "Short name", "shape": "round-trip | one-way | multi-city", "cabin": "economy | premium-economy | business | first", "travelers": 2, "legs": [{"origin": "DFW", "destination": "DAD", "date": "YYYY-MM-DD"}], "note": ""}]}
+Use 3-letter airport codes. A round-trip has an outbound leg and the reverse return leg; a multi-city search has 2-5 legs in date order.</pre>
+        <div class="form-actions"><button id="import-copy" class="btn ghost" type="button">Copy prompt</button> <span id="import-copy-msg" class="muted small" role="status"></span></div>
+      </details>
+    </div>
+  </section>
+
   <section id="tab-slicktrip" class="tab" hidden>
     <div class="panel">
       <h2>SlickTrip prices</h2>
@@ -141,6 +192,6 @@
 <footer class="wrap muted small">
   Prices are totals for all travelers (Google Flights, in your currency; SlickTrip, in USD) and change constantly — always confirm on the airline/OTA before booking.
 </footer>
-<script src="/static/app.js?v=8"></script>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>
