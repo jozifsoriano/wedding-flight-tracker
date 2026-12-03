@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from . import actions, assistant, auth, db, mcp, slicktrip, tracker
+from . import actions, assistant, auth, db, importer, mcp, slicktrip, tracker
 from .config import (CONFIG_PATH, Config, TrackedSearch, gui_destinations_path, gui_searches_path, load_config,
                      read_search_store, read_store)
 from .plans import PLAN_TYPES, alternatives, best_by, compute_plans
@@ -753,3 +753,177 @@ def reject_action(action_id: str):
     if actions.claim(action_id, "rejected") is None:
         raise HTTPException(404, "No pending action with that id (already handled?)")
     return {"rejected": action_id}
+
+
+# --- Bulk import ----------------------------------------------------------------------------------
+
+MAX_IMPORT_BODY = 256 * 1024   # bytes, for the whole request (pasted text or multipart upload)
+_import_lock = threading.Lock()
+
+
+def _pydantic_reason(e: ValidationError) -> str:
+    return "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())
+
+
+def _import_destination(raw: dict) -> dict:
+    """One raw destination -> the dict stored in user_destinations.yaml. Raises ValueError with a reason."""
+    fields = dict(raw)
+    if "airports" in fields:
+        fields["airports"] = importer.split_airports(fields["airports"])
+    for key in ("start_date", "end_date"):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(fields.get(key, ""))):
+            raise ValueError(f"{key}: must be a YYYY-MM-DD date")
+    try:
+        request = AddDestinationRequest(**fields)
+    except ValidationError as e:
+        raise ValueError(_pydantic_reason(e)) from e
+    destination_id = re.sub(r"[^a-z0-9]+", "-", request.name.lower()).strip("-")
+    if not destination_id:
+        raise ValueError("name must contain letters or numbers")
+    return {"id": destination_id, "name": request.name, "country": request.country, "airports": request.airports,
+            "start_dates": [request.start_date.isoformat()], "end_dates": [request.end_date.isoformat()],
+            "extended_stay": request.extended_stay}
+
+
+def _import_search(raw: dict) -> dict:
+    fields = dict(raw)
+    if not fields.get("id"):
+        name = str(fields.get("name", ""))
+        if not importer.slug(name):
+            raise ValueError("a search needs a name (or an id)")
+        fields["id"] = importer.slug(name)
+    if not isinstance(fields.get("legs"), list) or not all(isinstance(l, dict) for l in fields["legs"]):
+        raise ValueError("legs: must be a list of {origin, destination, date}")
+    fields["legs"] = [{k: v for k, v in leg.items() if k in importer.LEG_KEYS} for leg in fields["legs"]]
+    for leg in fields["legs"]:   # pydantic would also accept other date-likes; the app only speaks YYYY-MM-DD
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(leg.get("date", ""))):
+            raise ValueError("legs.date: must be a YYYY-MM-DD date")
+    try:
+        return _validate_search(fields).model_dump()
+    except HTTPException as e:
+        raise ValueError(str(e.detail).removeprefix("Search is invalid: ")) from e
+
+
+def _run_import(text: str, dry_run: bool) -> dict:
+    try:
+        parsed = importer.parse(text)
+    except importer.ImportParseError as e:
+        raise HTTPException(400, str(e)) from e
+    with _import_lock:
+        dest_report = {"added": [], "skipped": []}
+        search_report = {"added": [], "skipped": []}
+        stored_dests = _gui_destinations()
+        stored_searches = _gui_searches()
+        taken = {d.id for d in cfg.honeymoon} | {t.id for t in cfg.tracked_searches}
+        new_dests, new_searches = [], []
+
+        def skip(report, label, reason):
+            report["skipped"].append({"item": label, "reason": reason})
+
+        for n, raw in enumerate(parsed["destinations"], 1):
+            if n > importer.MAX_ITEMS:
+                skip(dest_report, f"destinations[{n - 1}]", f"too many items; only the first {importer.MAX_ITEMS} are read")
+                break
+            label = str(raw.get("name") or raw.get("_label") or f"destination #{n}")[:80]
+            if "_error" in raw:
+                skip(dest_report, label, raw["_error"])
+                continue
+            try:
+                dest = _import_destination(raw)
+                label = dest["name"]
+                if dest["id"] in taken:
+                    raise ValueError(f"already tracked (id '{dest['id']}')")
+                if len(stored_dests) + len(new_dests) >= MAX_APP_DESTINATIONS:
+                    raise ValueError(f"limit of {MAX_APP_DESTINATIONS} app-added destinations reached")
+                _validate_honeymoon([*cfg.honeymoon, *new_dests, dest])
+            except HTTPException as e:
+                skip(dest_report, label, str(e.detail))
+            except ValueError as e:
+                skip(dest_report, label, str(e))
+            else:
+                taken.add(dest["id"])
+                new_dests.append(dest)
+                dest_report["added"].append(dest)
+
+        for n, raw in enumerate(parsed["searches"], 1):
+            if n > importer.MAX_ITEMS:
+                skip(search_report, f"searches[{n - 1}]", f"too many items; only the first {importer.MAX_ITEMS} are read")
+                break
+            label = str(raw.get("name") or raw.get("id") or raw.get("_label") or f"search #{n}")[:80]
+            if "_error" in raw:
+                skip(search_report, label, raw["_error"])
+                continue
+            try:
+                search = _import_search(raw)
+                label = search["name"]
+                if search["id"] in taken:
+                    raise ValueError(f"already tracked (id '{search['id']}')")
+                if len(stored_searches) + len(new_searches) >= MAX_APP_SEARCHES:
+                    raise ValueError(f"limit of {MAX_APP_SEARCHES} app-added searches reached")
+            except ValueError as e:
+                skip(search_report, label, str(e))
+            else:
+                taken.add(search["id"])
+                new_searches.append(search)
+                search_report["added"].append(search)
+
+        if not dry_run:
+            if new_dests:
+                _write_gui_destinations([*stored_dests, *new_dests])
+            if new_searches:
+                _write_gui_searches([*stored_searches, *new_searches])
+            if new_dests or new_searches:
+                actions.record("import", f"Imported {len(new_dests)} destinations and {len(new_searches)} searches",
+                               {"destinations": [d["id"] for d in new_dests], "searches": [s["id"] for s in new_searches]})
+        return {"dry_run": dry_run, "formats": parsed["formats"], "destinations": dest_report,
+                "searches": search_report, "unknown_fields": parsed["unknown"]}
+
+
+def _multipart_fields(content_type: str, body: bytes) -> dict[str, bytes]:
+    """Minimal multipart/form-data reader (stdlib only), field name -> raw bytes."""
+    from email import message_from_bytes
+    msg = message_from_bytes(b"Content-Type: " + content_type.encode("latin-1", "replace") + b"\r\n\r\n" + body)
+    if not msg.is_multipart():
+        raise HTTPException(400, "Malformed multipart body")
+    fields = {}
+    for part in msg.get_payload():
+        name = part.get_param("name", header="content-disposition")
+        if name:
+            fields[str(name)] = part.get_payload(decode=True) or b""
+    return fields
+
+
+@app.post("/api/import")
+async def bulk_import(request: Request):
+    """Add many destinations/searches at once from pasted or uploaded JSON/CSV. Each item is validated on its own;
+    bad or duplicate ones are skipped with a reason. `dry_run` reports without writing."""
+    declared = request.headers.get("content-length") or "0"
+    if not declared.isdigit():
+        raise HTTPException(400, "Bad Content-Length")
+    if int(declared) > MAX_IMPORT_BODY:
+        raise HTTPException(413, "Import is too large (256 KB max)")
+    raw = b""
+    async for chunk in request.stream():   # content-length can lie or be absent (chunked): cap what we read
+        raw += chunk
+        if len(raw) > MAX_IMPORT_BODY:
+            raise HTTPException(413, "Import is too large (256 KB max)")
+    content_type = request.headers.get("content-type", "")
+    if content_type.lower().startswith("multipart/form-data"):
+        fields = _multipart_fields(content_type, raw)
+        if "file" not in fields:
+            raise HTTPException(400, "Upload the data in a form field named 'file'")
+        text = fields["file"].decode("utf-8-sig", errors="replace")
+        dry_run = fields.get("dry_run", b"").decode("ascii", "ignore").strip().lower() in ("1", "true", "yes", "on")
+    else:
+        try:
+            body = json.loads(raw or b"null")
+        except ValueError:
+            raise HTTPException(400, 'Body must be JSON like {"text": "...", "dry_run": true}') from None
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            raise HTTPException(422, "Body needs a string field 'text'")
+        if not isinstance(body.get("dry_run", False), bool):
+            raise HTTPException(422, "'dry_run' must be true or false")
+        text, dry_run = body["text"], body.get("dry_run", False)
+    if not text.strip():
+        raise HTTPException(400, "Nothing to import")
+    return await run_in_threadpool(_run_import, text, dry_run)
