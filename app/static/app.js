@@ -321,6 +321,79 @@ $("#add-city-form").addEventListener("submit", async (event) => {
   }
 });
 
+// ---------- bulk import ----------
+const IMPORT_MAX_BYTES = 256 * 1024;
+
+function importSection(title, report, describe) {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = `${title}: ${report.added.length} ready,${report.skipped.length} skipped`;
+  wrap.append(h);
+  const list = (items, cls, text) => {
+    if (!items.length) return;
+    const ul = document.createElement("ul");
+    items.forEach((i) => { const li = document.createElement("li"); li.className = cls; li.textContent = text(i); ul.append(li); });
+    wrap.append(ul);
+  };
+  list(report.added, "ok", describe);
+  list(report.skipped, "err", (s) => `${s.item}: ${s.reason}`);
+  return wrap;
+}
+
+function renderImportResult(r) {
+  const out = $("#import-results");
+  out.textContent = "";   // everything below is built with textContent; pasted text is never parsed as HTML
+  out.append(
+    importSection("Destinations", r.destinations, (d) => `${d.name}, ${d.country} (${d.airports.join(", ")}) ${d.start_dates[0]} to ${d.end_dates[0]}`),
+    importSection("Searches", r.searches, (s) => `${s.name} (${s.shape}, ${s.cabin}, ${s.travelers} traveler${s.travelers === 1 ? "" : "s"}, ${s.legs.length} leg${s.legs.length === 1 ? "" : "s"})`),
+  );
+  if (r.unknown_fields.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = `Ignored unknown fields: ${r.unknown_fields.join(", ")}`;
+    out.append(p);
+  }
+}
+
+async function runImport(dryRun) {
+  const text = $("#import-text").value, msg = $("#import-msg");
+  if (!text.trim()) { msg.textContent = "Paste something or load a file first."; return; }
+  if (new Blob([text]).size > IMPORT_MAX_BYTES) { msg.textContent = "That's over the 256 KB limit."; return; }
+  $("#import-preview").disabled = $("#import-go").disabled = true;
+  msg.textContent = dryRun ? "Checking…" : "Importing…";
+  try {
+    const r = await api("/api/import", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, dry_run: dryRun }),
+    });
+    renderImportResult(r);
+    const added = r.destinations.added.length + r.searches.added.length;
+    if (dryRun) msg.textContent = added ? `Preview: ${added} item${added === 1 ? "" : "s"} would be added. Nothing was saved.` : "Preview: nothing would be added.";
+    else {
+      msg.textContent = added ? `Imported ${added} item${added === 1 ? "" : "s"}. Use Refresh prices for estimates now.` : "Nothing new to import.";
+      if (added) { await load(); renderMigration(); }
+    }
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    $("#import-preview").disabled = $("#import-go").disabled = false;
+  }
+}
+$("#import-preview").addEventListener("click", () => runImport(true));
+$("#import-go").addEventListener("click", () => runImport(false));
+$("#import-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0], msg = $("#import-msg");
+  if (!file) return;
+  if (file.size > IMPORT_MAX_BYTES) { msg.textContent = "That file is over the 256 KB limit."; event.target.value = ""; return; }
+  $("#import-text").value = await file.text();   // loaded into the box so it can be reviewed and previewed first
+  msg.textContent = `Loaded ${file.name}. Click Preview to check it.`;
+  $("#import-results").textContent = "";
+  event.target.value = "";
+});
+$("#import-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("#import-prompt").textContent); $("#import-copy-msg").textContent = "Copied."; }
+  catch { $("#import-copy-msg").textContent = "Select the text and copy it manually."; }
+});
+
 // ---------- searches / status ----------
 async function renderSearches() {
   const s = data.status;

@@ -90,6 +90,17 @@ them, with every field, into `user-data/user_destinations.yaml`, which becomes t
 ignored and the file is never modified). After that you and Claude can edit or remove any of them. To undo it, delete the `migrated: true`
 line from that file.
 
+## Bulk import
+
+The **Import** tab (and `POST /api/import`) adds many destinations and SlickTrip searches at once from data exported by a Claude chat. Paste into the box or load a `.json`/`.csv`/`.txt` file, click **Preview** (a dry run that writes nothing), then **Import**. The tab has a copyable prompt to paste at the end of a chat so Claude outputs the right format.
+
+`POST /api/import` sits behind the login like every other `/api` route. Send JSON `{"text": "<pasted>", "dry_run": false}` or a multipart upload with the data in a `file` field (optional `dry_run` form field). The body is capped at 256 KB (`413`); text with no JSON/CSV in it is a `400`.
+
+- **JSON:** `{"destinations": [...], "searches": [...]}` (either key optional; a bare array is read as destinations). A destination has `name`, `country`, `airports` (list, or `"HND;NRT"` / `"HND,NRT"`), `start_date`, `end_date` (YYYY-MM-DD) and optional `extended_stay` (default true). A search is the tracked-search shape: `id` (made from `name` if missing), `name`, `shape` (`round-trip`/`one-way`/`multi-city`), `cabin`, `travelers`, `legs` `[{origin, destination, date}]`, `note`. ```` ```json ```` fences and prose around the JSON are ignored (the first JSON object/array is used).
+- **CSV** (header row required, detected from the header): destinations use `name,country,airports,start_date,end_date,extended_stay`; searches use `search_id,name,shape,cabin,travelers,origin,destination,date,note` with one row per leg, and rows sharing a `search_id` become one search (search-level fields come from the first row that has them). Both kinds can be pasted together separated by a blank line.
+
+Every item is validated on its own with the same rules as adding it by hand. The response is `{dry_run, formats, destinations: {added, skipped: [{item, reason}]}, searches: {...}, unknown_fields}`. Duplicates (same id as anything already tracked, `config.yaml` included, or earlier in the same paste), invalid items, and items past the caps (30 app-added destinations, 20 app-added searches) are skipped with a reason rather than failing the import. Unknown keys are ignored and listed in `unknown_fields`. Each store is written once, atomically, and a real import is recorded in the actions log. Input is treated as untrusted: it is never parsed as YAML or evaluated, and control characters are stripped.
+
 ## SlickTrip prices
 
 [SlickTrip](https://mcp.slicktrip.com/mcp) is a second price source next to Google Flights, for the exact itineraries in `tracked_searches` in `config.yaml`: round trip, one-way, or multi-city (open-jaw, or 3 legs). Each search has its own `cabin` (default `business`) and `travelers` (default `2`), and codes may be airports or city codes (`TYOA` = Tokyo). The shipped list is the trip plan: DFW⇄DAD and DFW⇄SGN round trips, one-ways each way, DAD→BKK/Tokyo (business and economy), BKK/Tokyo→DFW on 3/20, and two 3-leg multi-city tickets.
