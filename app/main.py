@@ -16,10 +16,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from . import actions, assistant, auth, db, importer, mcp, slicktrip, tracker
-from .config import (CONFIG_PATH, Config, TrackedSearch, gui_destinations_path, gui_searches_path, load_config,
-                     read_search_store, read_store)
-from .plans import PLAN_TYPES, alternatives, best_by, compute_plans
+from . import actions, assistant, auth, bookings, db, importer, mcp, slicktrip, tracker
+from .config import (CONFIG_PATH, Config, TrackedSearch, gui_destinations_path, gui_searches_path, is_archived,
+                     load_config, read_raw_config, read_search_store, read_store)
+from .plans import PLAN_TYPES, PRIMARY_ONLY_ID, alternatives, best_by, compute_plans
 from .searches import build_searches, flex_dates
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -40,6 +40,9 @@ def schedule_job(run_now: bool) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if archived():   # a record only: no scheduler, no startup refresh, no writes to Mongo
+        yield
+        return
     db.ensure_indexes()
     scheduler.start()
     schedule_job(cfg.schedule.run_on_startup)
@@ -47,7 +50,12 @@ async def lifespan(_app: FastAPI):
     scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="Wedding Flight Tracker", lifespan=lifespan)
+def archived() -> bool:
+    """True when TRACKER_MODE=archived or the config says `mode: archived`."""
+    return is_archived(cfg)
+
+
+app = FastAPI(title="Trip Flight Tracker", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 # Reachable without a session cookie. /mcp has its own per-question bearer token; /healthz is for Docker.
@@ -63,6 +71,18 @@ async def require_login(request: Request, call_next):
     if request.url.path == "/":
         return FileResponse(STATIC / "login.html")
     return JSONResponse({"detail": "Login required"}, status_code=401)
+
+
+# In archived mode every request that could change anything is refused (the login endpoints still work), so the
+# dashboard stays up read-only: no refreshes, imports, edits, bookings, Claude questions or /mcp tool calls.
+ARCHIVE_ALLOWED_POSTS = {"/api/auth/login", "/api/auth/logout"}
+
+
+@app.middleware("http")
+async def read_only_when_archived(request: Request, call_next):
+    if archived() and request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path not in ARCHIVE_ALLOWED_POSTS:
+        return JSONResponse({"detail": "This tracker is archived: the dashboard is read-only"}, status_code=403)
+    return await call_next(request)
 
 
 class LoginRequest(BaseModel):
@@ -153,7 +173,7 @@ def overview():
     best_dest = sorted(best_by(plans, "destination_id").values(), key=lambda p: p["rank_score"])
     dashboard_trips = list(best_dest)
     priced_destinations = {plan["destination_id"] for plan in best_dest}
-    for destination in cfg.honeymoon:
+    for destination in cfg.side_trips:
         if destination.id in priced_destinations:
             continue
         placeholder = next((plan for plan in plans if plan["destination_id"] == destination.id), None)
@@ -162,11 +182,13 @@ def overview():
     dashboard_trips.sort(key=lambda p: (p["rank_score"] is None, p["rank_score"] or 0))
     return {
         "trip": {
-            "home": cfg.home, "wedding_city": cfg.wedding_city, "gateways": cfg.gateways,
-            "adults": cfg.party.adults, "currency": cfg.currency, "cabins": cfg.cabins.model_dump(),
+            "name": cfg.name, "archived": archived(),
+            "home_airports": cfg.home_airports, "primary_destination": cfg.primary_destination,
+            "entry_airports": cfg.entry_airports,
+            "party_size": cfg.party.size, "currency": cfg.currency, "cabins": cfg.cabins.model_dump(),
             "dates": cfg.dates.model_dump(),
         },
-        "destinations": [d.model_dump() for d in cfg.honeymoon],
+        "destinations": [d.model_dump() for d in cfg.side_trips],
         "plan_types": PLAN_TYPES,
         "best_by_destination": best_dest,
         "dashboard_trips": dashboard_trips,
@@ -189,11 +211,13 @@ def overview():
 
 @app.get("/api/history")
 def history(destination_id: str):
-    """Best total for 2 per plan type, per run, for one destination."""
-    rows = db.plan_history.find({"destination_id": destination_id}, {"_id": 0}).sort("at", 1)
+    """Best total for the party per plan type, per run, for one destination (older rows are read as stored)."""
+    ids = db.destination_id_variants(destination_id)
+    rows = db.plan_history.find({"destination_id": {"$in": ids}}, {"_id": 0}).sort("at", 1)
     series = {}
     for r in rows:
-        series.setdefault(r["type"], []).append({"at": _iso(r["at"]), "total": r["total"]})
+        ptype = db.LEGACY_PLAN_TYPES.get(r["type"], r["type"])
+        series.setdefault(ptype, []).append({"at": _iso(r["at"]), "total": r["total"]})
     return series
 
 
@@ -207,8 +231,8 @@ def sparklines():
     ]
     out = {}
     for r in db.plan_history.aggregate(pipeline):
-        out.setdefault(r["_id"]["d"], []).append({"at": _iso(r["at"]), "total": r["total"]})
-    return out
+        out.setdefault(db.canonical_destination(r["_id"]["d"]), []).append({"at": _iso(r["at"]), "total": r["total"]})
+    return {k: sorted(v, key=lambda row: row["at"] or "") for k, v in out.items()}
 
 
 @app.get("/api/searches")
@@ -238,6 +262,8 @@ def _best_trips() -> list[dict]:
 
 @app.get("/api/assistant")
 def assistant_status():
+    if archived():
+        return {"enabled": False, "can_manage": False}
     return {"enabled": assistant.enabled(), "can_manage": assistant.tools_enabled()}
 
 
@@ -279,7 +305,7 @@ def slicktrip_prices():
     """Latest SlickTrip price per tracked search with the change vs. the previous price and the lowest seen.
     Every price is a total for all travelers on that search, in USD."""
     app_ids = {d["id"] for d in _gui_searches()}
-    return {"enabled": assistant.enabled(), "running": dict(slicktrip.state), "currency": "USD",
+    return {"enabled": assistant.enabled() and not archived(), "running": dict(slicktrip.state), "currency": "USD",
             "price_scope": "total",
             "searches": [{**slicktrip.summarize(t), "editable": t.id in app_ids} for t in cfg.tracked_searches]}
 
@@ -289,16 +315,19 @@ def slicktrip_refresh(search_id: str | None = None):
     return _start_slicktrip_refresh([search_id] if search_id else None)
 
 
-def _known_destination(destination_id: str) -> None:
-    if destination_id != "wedding-only" and not any(d.id == destination_id for d in cfg.honeymoon):
+def _known_destination(destination_id: str) -> str:
+    """The canonical destination id (the baseline plan's old id 'wedding-only' still works); 404 if unknown."""
+    destination_id = db.canonical_destination(destination_id)
+    if destination_id != PRIMARY_ONLY_ID and not any(d.id == destination_id for d in cfg.side_trips):
         raise HTTPException(404, f"Unknown destination '{destination_id}'")
+    return destination_id
 
 
 @app.post("/api/flex/run")
 def run_flex(destination_id: str):
     """On-demand flexible-date search: prices the flex grid for the destination's best few plans.
     Never part of the scheduled refresh."""
-    _known_destination(destination_id)
+    destination_id = _known_destination(destination_id)
     if not cfg.flex.enabled:
         raise HTTPException(400, "No flex dates configured (see the flex section of config.yaml)")
     if tracker.state["running"]:
@@ -313,7 +342,7 @@ def run_flex(destination_id: str):
 @app.get("/api/alternatives")
 def get_alternatives(destination_id: str):
     """Date matrix, top-5 alternatives and the near-dates flag, from the latest quotes over the flex dates."""
-    _known_destination(destination_id)
+    destination_id = _known_destination(destination_id)
     fd = flex_dates(cfg)
     keys = {s.key for s in build_searches(cfg, dates=fd)} | {s.key for s in build_searches(cfg)}
     plans = compute_plans(cfg, db.latest_quotes(keys), dates=fd)
@@ -322,7 +351,7 @@ def get_alternatives(destination_id: str):
         **alternatives(cfg, plans, destination_id),
         "flex": {
             "enabled": cfg.flex.enabled,
-            "outbound": fd.outbound, "honeymoon_end": fd.honeymoon_end,
+            "outbound": fd.outbound, "return_from": fd.return_from,
             "latest_home_arrival": cfg.flex.latest_home_arrival, "top_candidates": cfg.flex.top_candidates,
             "running": bool(tracker.state["running"] and tracker.state.get("mode") == "flex"),
             "last_run": last and {
@@ -346,9 +375,9 @@ def _destination_id(name: str) -> str:
     return destination_id
 
 
-def _validate_honeymoon(destinations: list) -> None:
+def _validate_side_trips(destinations: list) -> None:
     try:
-        Config.model_validate({**cfg.model_dump(), "honeymoon": destinations})
+        Config.model_validate({**cfg.model_dump(), "side_trips": destinations})
     except ValidationError as e:
         raise HTTPException(400, f"Destination is invalid: {e}") from e
 
@@ -399,7 +428,7 @@ def _gui_searches() -> list[dict]:
 
 def _add_destination(request: AddDestinationRequest) -> dict:
     destination_id = _destination_id(request.name)
-    if any(d.id == destination_id for d in cfg.honeymoon):
+    if any(d.id == destination_id for d in cfg.side_trips):
         raise HTTPException(409, f"{request.name} is already being tracked")
     destination = {
         "id": destination_id,
@@ -410,7 +439,7 @@ def _add_destination(request: AddDestinationRequest) -> dict:
         "end_dates": [request.end_date.isoformat()],
         "extended_stay": request.extended_stay,
     }
-    _validate_honeymoon([*cfg.honeymoon, destination])
+    _validate_side_trips([*cfg.side_trips, destination])
     _write_gui_destinations([*_gui_destinations(), destination])
     return {"destination": destination, "searches": len(build_searches(cfg))}
 
@@ -431,7 +460,7 @@ def _update_destination(destination_id: str, changes: dict) -> dict:
         merged = AddDestinationRequest(
             name=changes.get("name", current["name"]), country=changes.get("country", current["country"]),
             airports=changes.get("airports", current["airports"]),
-            start_date=start or cfg.dates.honeymoon_start[0], end_date=end or cfg.dates.honeymoon_end[0],
+            start_date=start or (cfg.dates.side_trip_start or [None])[0], end_date=end or (cfg.dates.return_from or [None])[0],
             extended_stay=changes.get("extended_stay", current.get("extended_stay", False)))
     except ValidationError as e:
         raise HTTPException(422, f"Update is invalid: {e}") from e
@@ -441,8 +470,8 @@ def _update_destination(destination_id: str, changes: dict) -> dict:
         updated["start_dates"] = [merged.start_date.isoformat()]
     if end:
         updated["end_dates"] = [merged.end_date.isoformat()]
-    others = [d for d in cfg.honeymoon if d.id != destination_id]
-    _validate_honeymoon([*others, updated])
+    others = [d for d in cfg.side_trips if d.id != destination_id]
+    _validate_side_trips([*others, updated])
     items[index] = updated
     _write_gui_destinations(items)
     return {"destination": updated, "searches": len(build_searches(cfg))}
@@ -482,7 +511,7 @@ def _add_search(args: dict) -> dict:
     search_id = _destination_id(name) if name else ""
     if not search_id:
         raise HTTPException(422, "A search needs a name")
-    if any(d.id == search_id for d in cfg.honeymoon) or any(t.id == search_id for t in cfg.tracked_searches):
+    if any(d.id == search_id for d in cfg.side_trips) or any(t.id == search_id for t in cfg.tracked_searches):
         raise HTTPException(409, f"{name} is already being tracked")
     search = _validate_search({"id": search_id[:60], **{k: args[k] for k in SEARCH_FIELDS if k in args}, "name": name})
     _write_gui_searches([*_gui_searches(), search.model_dump()])
@@ -512,21 +541,21 @@ def _remove_search(search_id: str) -> dict:
 
 def _config_file_destinations() -> list[dict]:
     with open(CONFIG_PATH) as f:
-        return list((yaml.safe_load(f) or {}).get("honeymoon") or [])
+        return list(read_raw_config(CONFIG_PATH).get("side_trips") or [])
 
 
 def _migrate_config() -> dict:
-    """Copy config.yaml's honeymoon destinations (all fields) into the app store and make the store the source of truth.
-    config.yaml is not modified; its honeymoon list is simply ignored afterwards. Idempotent."""
+    """Copy config.yaml's side-trip destinations (all fields) into the app store and make the store the source of truth.
+    config.yaml is not modified; its side-trip list is simply ignored afterwards. Idempotent."""
     items, migrated = _read_store()
     if migrated:
-        return {"migrated": 0, "already": True, "destinations": len(cfg.honeymoon)}
+        return {"migrated": 0, "already": True, "destinations": len(cfg.side_trips)}
     have = {d["id"] for d in items}
     moved = [d for d in _config_file_destinations() if d.get("id") not in have]
-    _validate_honeymoon([*moved, *items])
+    _validate_side_trips([*moved, *items])
     _write_gui_destinations([*moved, *items], migrated=True)
     actions.record("migrate_config", f"Moved {len(moved)} built-in destinations into the app", {"ids": [d["id"] for d in moved]})
-    return {"migrated": len(moved), "already": False, "destinations": len(cfg.honeymoon)}
+    return {"migrated": len(moved), "already": False, "destinations": len(cfg.side_trips)}
 
 
 @app.get("/api/migration")
@@ -584,11 +613,11 @@ def _tool_list_destinations(_args: dict):
     app_ids = {d["id"] for d in _gui_destinations()}
     search_ids = {d["id"] for d in _gui_searches()}
     destinations = [{"id": d.id, "name": d.name, "country": d.country, "airports": d.airports,
-                     "leave_wedding_city": (d.start_dates or [None])[0], "leave_destination": (d.end_dates or [None])[0],
+                     "leave_primary": (d.start_dates or [None])[0], "leave_destination": (d.end_dates or [None])[0],
                      "extended_stay": d.extended_stay,
                      "editable": d.id in app_ids,
                      **({} if d.id in app_ids else {"note": "config.yaml destination; user must click 'Move built-in destinations into the app' to make it editable"})}
-                    for d in cfg.honeymoon]
+                    for d in cfg.side_trips]
     searches = [{"id": t.id, "name": t.name, "shape": t.shape, "cabin": t.cabin, "travelers": t.travelers,
                  "legs": [l.model_dump() for l in t.legs], "editable": t.id in search_ids,
                  **{k: v for k, v in slicktrip.summarize(t, history_limit=0).items()
@@ -599,12 +628,12 @@ def _tool_list_destinations(_args: dict):
 
 
 def _tool_best_trips(_args: dict):
-    return [{"destination": p["destination"], "plan": p["type"], "total_for_both": p["total"]}
+    return [{"destination": p["destination"], "plan": p["type"], "total_for_party": p["total"]}
             for p in _best_trips()]
 
 
 def _tool_add(args: dict):
-    if "legs" in args:   # a flight itinerary priced through SlickTrip, not a honeymoon city
+    if "legs" in args:   # a flight itinerary priced through SlickTrip, not a side-trip destination
         if len(_gui_searches()) >= MAX_APP_SEARCHES:
             raise mcp.ToolError(f"Limit of {MAX_APP_SEARCHES} app-added flight searches reached; ask the user to remove some.")
         result = _add_search(args)
@@ -657,9 +686,9 @@ _DEST_PROPS = {
     "name": {"type": "string", "description": "City name, e.g. Seoul"},
     "country": {"type": "string"},
     "airports": {"type": "array", "items": {"type": "string"}, "description": "3-letter IATA codes, e.g. [\"ICN\"]"},
-    "start_date": {"type": "string", "description": "YYYY-MM-DD: date leaving the wedding city (Da Nang)"},
+    "start_date": {"type": "string", "description": "YYYY-MM-DD: date leaving the primary destination for this stop"},
     "end_date": {"type": "string", "description": "YYYY-MM-DD: date leaving the destination to fly home; after start_date"},
-    "extended_stay": {"type": "boolean", "description": "true = no return hop to Da Nang"},
+    "extended_stay": {"type": "boolean", "description": "true = no return hop to the primary destination"},
 }
 _SEARCH_PROPS = {
     "shape": {"type": "string", "enum": ["round-trip", "one-way", "multi-city"],
@@ -673,11 +702,11 @@ _SEARCH_PROPS = {
     "travelers": {"type": "integer", "description": "Flight search only; default 2. Prices are totals for all travelers"},
 }
 TOOLS = {t.name: t for t in [
-    mcp.Tool("list_destinations", "List tracked honeymoon destinations and whether each can be edited.",
+    mcp.Tool("list_destinations", "List tracked side-trip destinations and whether each can be edited.",
              {"type": "object", "properties": {}}, _as_tool_error(_tool_list_destinations), read_only=True),
-    mcp.Tool("get_best_trips", "Cheapest complete trip per destination with current prices (totals for both travelers).",
+    mcp.Tool("get_best_trips", "Cheapest complete trip per destination with current prices (totals for the whole party).",
              {"type": "object", "properties": {}}, _as_tool_error(_tool_best_trips), read_only=True),
-    mcp.Tool("add_destination", "Start tracking a new honeymoon destination (name, country, airports, start_date, "
+    mcp.Tool("add_destination", "Start tracking a new side-trip destination (name, country, airports, start_date, "
              "end_date), OR a SlickTrip-priced flight search (name, shape, legs; optional cabin, travelers).",
              {"type": "object", "properties": {**_DEST_PROPS, **_SEARCH_PROPS}, "required": ["name"]},
              _as_tool_error(_tool_add)),
@@ -755,6 +784,37 @@ def reject_action(action_id: str):
     return {"rejected": action_id}
 
 
+# --- Bookings ---------------------------------------------------------------------------------------
+
+@app.get("/api/bookings")
+def list_bookings():
+    """Bookings with booked cost vs. the best price the tracker has now (per booking), plus totals."""
+    items = bookings.list_all()
+    plans = _best_trips()
+    best_plan = next((p for p in plans if p["total"] is not None), None)
+    tracked = [slicktrip.summarize(t, history_limit=0) for t in cfg.tracked_searches]
+    out = [{**bookings.public(b), "comparison": bookings.compare(b, tracked, best_plan, cfg.party.size)}
+           for b in items]
+    spent = [b for b in items if b["status"] in bookings.SPENT_STATUSES]
+    return {"bookings": out, "currency": "USD",
+            "totals": {"spent_usd": round(sum(b["total_usd"] for b in spent), 2), "count": len(items),
+                       "spent_count": len(spent)}}
+
+
+@app.post("/api/bookings", status_code=201)
+def add_booking(booking: bookings.BookingIn):
+    if bookings.count() >= bookings.MAX_BOOKINGS:
+        raise HTTPException(409, f"Limit of {bookings.MAX_BOOKINGS} bookings reached; delete some first")
+    return bookings.public(bookings.create(booking))
+
+
+@app.delete("/api/bookings/{booking_id}")
+def delete_booking(booking_id: str):
+    if not bookings.delete(booking_id):
+        raise HTTPException(404, "No booking with that id")
+    return {"removed": booking_id}
+
+
 # --- Bulk import ----------------------------------------------------------------------------------
 
 MAX_IMPORT_BODY = 256 * 1024   # bytes, for the whole request (pasted text or multipart upload)
@@ -814,7 +874,7 @@ def _run_import(text: str, dry_run: bool) -> dict:
         search_report = {"added": [], "skipped": []}
         stored_dests = _gui_destinations()
         stored_searches = _gui_searches()
-        taken = {d.id for d in cfg.honeymoon} | {t.id for t in cfg.tracked_searches}
+        taken = {d.id for d in cfg.side_trips} | {t.id for t in cfg.tracked_searches}
         new_dests, new_searches = [], []
 
         def skip(report, label, reason):
@@ -835,7 +895,7 @@ def _run_import(text: str, dry_run: bool) -> dict:
                     raise ValueError(f"already tracked (id '{dest['id']}')")
                 if len(stored_dests) + len(new_dests) >= MAX_APP_DESTINATIONS:
                     raise ValueError(f"limit of {MAX_APP_DESTINATIONS} app-added destinations reached")
-                _validate_honeymoon([*cfg.honeymoon, *new_dests, dest])
+                _validate_side_trips([*cfg.side_trips, *new_dests, dest])
             except HTTPException as e:
                 skip(dest_report, label, str(e.detail))
             except ValueError as e:

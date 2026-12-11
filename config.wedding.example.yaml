@@ -1,0 +1,241 @@
+# Sample config: a wedding in Da Nang (DAD) plus a honeymoon side trip, flying business class from DFW.
+# Copy it to config.yaml to try it, or use it as a model for your own trip (config.example.yaml is the
+# minimal version). Edit the file, then restart the container (or hit "Reload config" in the web UI).
+
+name: Wedding flights   # shown in the dashboard header
+
+party:
+  adults: 2
+currency: USD
+
+home_airports: [DFW]          # where you fly from / back to
+primary_destination: DAD      # Da Nang — every plan ends up here for the wedding
+entry_airports: [DAD, SGN]    # long-haul arrival airports to compare (SGN = fly in + hop to DAD)
+
+cabins:
+  long_haul: business   # DFW <-> Vietnam / honeymoon spot <-> DFW
+  regional: economy     # SGN <-> DAD hop and Da Nang <-> honeymoon flights
+
+# Every combination of these dates is searched. Each extra date multiplies the
+# number of searches, so keep the lists short (2-3 options max per list).
+dates:
+  outbound: ["2027-03-05", "2027-03-06"]   # leave DFW
+  side_trip_start: ["2027-03-15", "2027-03-16"]  # leave Da Nang for the honeymoon
+  # Leave the last stop (the honeymoon spot). Open-jaw / multi-city plans fly home to DFW this
+  # day (3/19); round-trip plans fly back to Da Nang and home a day later (3/20).
+  return_from: ["2027-03-19"]
+  # Long-haul flights from DFW land in SGN ~1-2 calendar days later; the
+  # SGN->DAD hop is searched this many days after the outbound date.
+  connector_offset_days: 2
+  # "Round trip + side trip" plans fly back to Da Nang on honeymoon_end and
+  # then home this many days later.
+  home_after_return_days: 1
+
+# Flexible dates. The scheduled job only searches the core `dates` above. These
+# extra dates are priced ON DEMAND ("Search flexible dates" in the dashboard, or
+# POST /api/flex/run?destination_id=...) and only for a destination's best few
+# plans, so they don't add to the 12-hourly search count.
+flex:
+  outbound: ["2027-03-05", "2027-03-06", "2027-03-07"]
+  return_from: ["2027-03-19", "2027-03-20", "2027-03-21"]
+  # Hard cap: no plan may land back home after this date. Round-trip plans fly
+  # back to Da Nang on return_from and home_after_return_days later, so 3/21 is
+  # only valid for open-jaw / multi-city plans (which fly home that day).
+  latest_home_arrival: "2027-03-21"
+  top_candidates: 3   # plan shapes (type + gateway + airport) priced per destination
+
+# Plans with hops (SGN -> DAD, PQC -> SGN, ...) are ranked as if they cost a bit
+# more, so they only win when they save more than the penalty. Displayed prices
+# stay the real totals; hop plans remain listed with a "hop saves $X" tag.
+hop_penalty:
+  max_usd: 300       # penalty for any other hop; also the cap for one plan's hops (whole party)
+  regional_usd: 100  # penalty per hop entirely between the regional airports below (SGN <-> DAD, PQC <-> SGN)
+  regional_airports: [SGN, DAD, HAN, PQC, CXR, HUI, VCA, DLI, UIH, VII, HPH, VDO, THD, VCL, TBB, PXU, BMV, DIN, VKG, CAH, VDH]
+
+schedule:
+  interval_hours: 12         # how often to refresh every search
+  request_delay_seconds: 8    # pause between Google requests (be polite, avoid blocks)
+  run_on_startup: true
+
+providers:
+  # "google" = free Google Flights scrape (fast-flights). No key needed.
+  # "serpapi" = paid Google Flights API, more reliable, needs SERPAPI_KEY env var.
+  default: google
+  # True multi-city tickets (DFW->DAD + Tokyo->DFW on ONE business ticket) can
+  # only be priced through SerpApi. Searched only when SERPAPI_KEY is set.
+  multicity: serpapi
+  serpapi_monthly_budget: 240  # stop calling SerpApi after this many searches / month
+
+alerts:
+  # Send a push when a destination's best total trip price hits a new low.
+  ntfy_url: ""          # e.g. https://ntfy.sh/our-wedding-flights-xyz  or your self-hosted ntfy
+  discord_webhook: ""   # optional
+  min_drop_pct: 3       # ignore drops smaller than this
+  target_total: 0       # also alert whenever any full trip (for 2) is below this; 0 = off
+
+# Itineraries priced through SlickTrip (asked of Claude via the bridge, see README). Prices are totals for all
+# `travelers`. shape: round-trip (outbound + reverse return leg), one-way, or multi-city (2-5 legs, e.g. open-jaw
+# or 3 legs). cabin defaults to business and travelers to 2. Codes may be airports or city codes (TYOA = Tokyo).
+# Searches defined here are read-only for the app and Claude; ones added in the app are stored separately.
+tracked_searches:
+  - id: dfw-dad-rt
+    name: DFW ⇄ Da Nang round trip
+    shape: round-trip
+    legs: [{origin: DFW, destination: DAD, date: "2027-03-05"}, {origin: DAD, destination: DFW, date: "2027-03-19"}]
+  - id: dfw-sgn-rt
+    name: DFW ⇄ Saigon round trip
+    shape: round-trip
+    legs: [{origin: DFW, destination: SGN, date: "2027-03-05"}, {origin: SGN, destination: DFW, date: "2027-03-19"}]
+  - id: dfw-dad-ow
+    name: DFW → Da Nang one-way
+    shape: one-way
+    legs: [{origin: DFW, destination: DAD, date: "2027-03-05"}]
+  - id: dad-dfw-ow
+    name: Da Nang → DFW one-way
+    shape: one-way
+    legs: [{origin: DAD, destination: DFW, date: "2027-03-19"}]
+  - id: dad-bkk-biz
+    name: Da Nang → Bangkok (business)
+    shape: one-way
+    legs: [{origin: DAD, destination: BKK, date: "2027-03-15"}]
+  - id: dad-bkk-eco
+    name: Da Nang → Bangkok (economy)
+    shape: one-way
+    cabin: economy
+    legs: [{origin: DAD, destination: BKK, date: "2027-03-15"}]
+  - id: dad-tokyo-biz
+    name: Da Nang → Tokyo (business)
+    shape: one-way
+    legs: [{origin: DAD, destination: TYOA, date: "2027-03-15"}]
+  - id: dad-tokyo-eco
+    name: Da Nang → Tokyo (economy)
+    shape: one-way
+    cabin: economy
+    legs: [{origin: DAD, destination: TYOA, date: "2027-03-15"}]
+  - id: bkk-dfw-ow
+    name: Bangkok → DFW one-way (3/20)
+    shape: one-way
+    legs: [{origin: BKK, destination: DFW, date: "2027-03-20"}]
+  - id: tokyo-dfw-ow
+    name: Tokyo → DFW one-way (3/20)
+    shape: one-way
+    legs: [{origin: TYOA, destination: DFW, date: "2027-03-20"}]
+  - id: multi-bkk
+    name: DFW → DAD, DAD → Bangkok, Bangkok → DFW
+    shape: multi-city
+    legs: [{origin: DFW, destination: DAD, date: "2027-03-05"}, {origin: DAD, destination: BKK, date: "2027-03-15"},
+           {origin: BKK, destination: DFW, date: "2027-03-20"}]
+  - id: multi-tokyo
+    name: DFW → DAD, DAD → Tokyo, Tokyo → DFW
+    shape: multi-city
+    legs: [{origin: DFW, destination: DAD, date: "2027-03-05"}, {origin: DAD, destination: TYOA, date: "2027-03-15"},
+           {origin: TYOA, destination: DFW, date: "2027-03-20"}]
+
+# Side-trip ideas (honeymoon spots here). `airports` are what gets priced. `fly_home_from` (optional)
+# is the hub you'd catch the business flight home from in "open jaw" plans;
+# the hop from the honeymoon airport to that hub is priced in economy.
+# `fly_out_via` (optional) prices the honeymoon flights from a hub instead of
+# Da Nang, plus economy hops Da Nang <-> hub.
+# Notes are general guidance — double-check visa / entry rules before booking.
+side_trips:
+  - id: tokyo
+    name: Tokyo
+    country: Japan
+    airports: [HND]
+    from_primary: "Direct DAD–Tokyo flights run on some days (~5h); otherwise via SGN/HAN."
+    season: "Cool (8–15°C). Plum blossoms early March; cherry blossoms usually start late March."
+    vibe: "Food, city energy, ryokan + onsen day trip to Hakone."
+    entry: "Visa-free for US passports for short tourist stays."
+    tip: "Best open-jaw option: AA and JAL fly Tokyo–DFW nonstop in business, so you can fly home straight from the honeymoon."
+  - id: osaka
+    name: Osaka / Kyoto
+    country: Japan
+    airports: [KIX]
+    from_primary: "~4.5–5h, often direct on Vietjet / Vietnam Airlines, else via SGN/HAN."
+    season: "Cool (8–15°C), mostly dry. Early sakura possible near the end of March."
+    vibe: "Temples and gardens in Kyoto, street food in Osaka, private onsen ryokan."
+    entry: "Visa-free for US passports for short tourist stays."
+    tip: "Pairs well with flying home via Tokyo or Seoul in business."
+  - id: phu-quoc
+    name: Phu Quoc
+    country: Vietnam
+    airports: [PQC]
+    fly_home_from: SGN   # no business fares to DFW from the island airport itself
+    from_primary: "~1h45 nonstop on Vietjet / Vietnam Airlines."
+    season: "Dry season — sunny, calm seas, ~30°C. One of the best months."
+    vibe: "Low-effort beach resort honeymoon; sunset town, island hopping in the south."
+    entry: "Domestic flight from DAD — no extra visa, no Vietnam re-entry needed."
+    tip: "Cheapest and simplest option; keeps you in-country so a single-entry e-visa works."
+  - id: phuket
+    name: Phuket / Krabi
+    country: Thailand
+    airports: [HKT]
+    from_primary: "Usually 1 stop via BKK or SGN (~4–5h total)."
+    season: "Andaman dry season — hot (32°C+), sunny, calm water."
+    vibe: "Phang Nga Bay and Phi Phi day trips, big resort selection at every budget."
+    entry: "Visa-exempt entry for US passports (check current allowed length of stay)."
+    tip: "Look at Krabi (KBV) too — quieter, often similar pricing."
+  - id: koh-samui
+    name: Koh Samui
+    country: Thailand
+    airports: [USM]
+    fly_home_from: BKK   # no business fares to DFW from the island airport itself
+    from_primary: "Via BKK on Bangkok Airways (Samui airport is mostly Bangkok Airways)."
+    season: "Gulf side is in its dry season — great beach weather."
+    vibe: "Boutique villas, Ang Thong marine park, more relaxed than Phuket."
+    entry: "Visa-exempt entry for US passports (check current allowed length of stay)."
+    tip: "Pricier flights, but a very honeymoon-y island."
+  - id: boracay
+    name: Boracay
+    country: Philippines
+    airports: [MPH]
+    fly_home_from: MNL   # no business fares to DFW from the island airport itself
+    from_primary: "Via MNL (or SGN→MNL), then a short hop to Caticlan (MPH) + 15 min boat."
+    season: "Peak dry season; White Beach is calm, Bulabog side windy (kite surfing)."
+    vibe: "Powder-white sand, sunset sailing (paraw), lively at night."
+    entry: "Visa-free for US passports for 30 days; fill out the eTravel form before arrival."
+    tip: "Kalibo (KLO) is a cheaper but 1.5h-farther alternate airport."
+  - id: palawan
+    name: Palawan (El Nido / Coron)
+    country: Philippines
+    airports: [PPS]
+    fly_home_from: MNL   # no business fares to DFW from the island airport itself
+    from_primary: "Via MNL to Puerto Princesa (PPS); El Nido is ~5h by van, or fly MNL→ENI direct."
+    season: "Dry season — calm seas, ideal for island-hopping tours."
+    vibe: "Lagoons, limestone cliffs, snorkeling; more adventurous than Boracay."
+    entry: "Visa-free for US passports for 30 days; fill out the eTravel form before arrival."
+    tip: "If budget allows, flying into El Nido (ENI) or Coron (USU) saves a long transfer."
+  - id: maldives
+    name: Maldives
+    country: Maldives
+    airports: [MLE]
+    fly_out_via: SGN   # Google can't price DAD->MLE as one ticket; SGN->MLE prices fine
+    from_primary: "No through tickets from DAD — priced as DAD→SGN + SGN→Malé (also reachable via BKK, KUL or SIN)."
+    season: "Peak dry season — calm, sunny, great visibility for snorkeling."
+    vibe: "Overwater villa, the classic honeymoon. Most expensive option by far."
+    entry: "Free 30-day visa on arrival with a resort booking; submit IMUGA form within 96h of travel."
+    tip: "Seaplane/speedboat transfers to resorts add $500–1,500+ per couple — not in these prices."
+  - id: seoul
+    name: Seoul
+    country: South Korea
+    airports: [ICN]
+    start_dates: ["2027-03-15"]
+    end_dates: ["2027-03-19"]
+    extended_stay: true
+    from_primary: "Fly from Da Nang to Seoul on 3/15; compare the hop separately from the long-haul ticket."
+    season: "Cool early spring; expect crisp weather and some late-winter chill."
+    vibe: "An extended city stay for food, neighborhoods, palaces, and shopping."
+    entry: "Check current South Korea entry and K-ETA requirements before booking."
+    tip: "Compares DFW→DAD + ICN→DFW on one multi-city business ticket against separate long-haul tickets, with DAD→ICN priced as its own hop."
+  - id: saigon
+    name: Saigon (Ho Chi Minh City)
+    country: Vietnam
+    airports: [SGN]
+    start_dates: ["2027-03-15"]
+    end_dates: ["2027-03-19"]
+    extended_stay: true
+    from_primary: "Direct domestic flights connect Da Nang and Saigon."
+    season: "Hot and dry season; expect warm, sunny weather."
+    vibe: "An extended city stay for food, markets, museums, and nightlife."
+    entry: "Staying in Vietnam avoids an international departure and re-entry."
+    tip: "Compares DFW→DAD + SGN→DFW on one multi-city business ticket against separate long-haul tickets, with DAD→SGN priced as its own hop."

@@ -24,9 +24,9 @@ def test_plan_totals_for_direct_gateway(cfg):
                        HM_OW: 300, HM_BACK: 350, HM_RT: 600})
     plans = by_type(compute_plans(cfg, latest))
 
-    assert set(plans) == {"wedding", "rt_side", "open_jaw"}   # no multicity without a SerpApi key
-    assert plans["wedding"]["total"] == 9000
-    assert plans["wedding"]["destination_id"] == "wedding-only"
+    assert set(plans) == {"primary_only", "rt_side", "open_jaw"}   # no multicity without a SerpApi key
+    assert plans["primary_only"]["total"] == 9000
+    assert plans["primary_only"]["destination_id"] == "primary-only"
     assert plans["rt_side"]["total"] == 9000 + 600              # round trip beats 300 + 350
     assert plans["open_jaw"]["total"] == 5000 + 300 + 4500
     assert plans["open_jaw"]["per_person"] == 4900
@@ -55,7 +55,7 @@ def test_missing_price_leaves_plan_unpriced_and_sorted_last(cfg):
 
 def test_component_carries_quote_details(cfg):
     latest = prices(**{LONGHAUL_RT: 9000})
-    comp = by_type(compute_plans(cfg, latest))["wedding"]["components"][0]
+    comp = by_type(compute_plans(cfg, latest))["primary_only"]["components"][0]
     assert comp["price"] == 9000
     assert comp["price_level"] == "typical"
     assert comp["url"] == "https://example.test/flights"
@@ -65,16 +65,16 @@ def test_component_carries_quote_details(cfg):
 
 
 def test_sgn_gateway_adds_hops_to_every_plan():
-    cfg = make_cfg(gateways=["SGN"])
+    cfg = make_cfg(entry_airports=["SGN"])
     plans = by_type(compute_plans(cfg, priced(build_searches(cfg))))
     roles = lambda pl: [c["role"] for c in pl["components"]]  # noqa: E731
-    assert roles(plans["wedding"]) == ["DFW ⇄ SGN round trip", "SGN → DAD hop", "DAD → SGN hop"]
+    assert roles(plans["primary_only"]) == ["DFW ⇄ SGN round trip", "SGN → DAD hop", "DAD → SGN hop"]
     assert "SGN → DAD hop" in roles(plans["open_jaw"])
     assert "DAD → SGN hop" not in roles(plans["open_jaw"])   # open jaw flies home from the honeymoon
 
 
 def test_fly_home_from_adds_hop_in_open_jaw():
-    cfg = make_cfg(honeymoon=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam",
+    cfg = make_cfg(side_trips=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam",
                                "airports": ["PQC"], "fly_home_from": "SGN"}])
     open_jaw = by_type(compute_plans(cfg, priced(build_searches(cfg))))["open_jaw"]
     assert [c["role"] for c in open_jaw["components"]] == ["DFW → DAD", "DAD → PQC", "PQC → SGN hop", "SGN → DFW"]
@@ -82,12 +82,12 @@ def test_fly_home_from_adds_hop_in_open_jaw():
 
 
 def test_fly_out_via_prices_honeymoon_from_hub():
-    cfg = make_cfg(honeymoon=[{"id": "mle", "name": "Maldives", "country": "Maldives",
+    cfg = make_cfg(side_trips=[{"id": "mle", "name": "Maldives", "country": "Maldives",
                                "airports": ["MLE"], "fly_out_via": "SGN"}])
     rt_side = by_type(compute_plans(cfg, priced(build_searches(cfg))))["rt_side"]
     # Every search costs 100, so the honeymoon round trip (100) beats two one-ways (200).
     assert [c["role"] for c in rt_side["components"]] == [
-        "DFW ⇄ DAD round trip", "DAD → SGN hop", "SGN ⇄ MLE honeymoon", "SGN → DAD hop",
+        "DFW ⇄ DAD round trip", "DAD → SGN hop", "SGN ⇄ MLE side trip", "SGN → DAD hop",
     ]
 
 
@@ -101,7 +101,7 @@ def test_multicity_plan_with_serpapi_key(monkeypatch, cfg):
 
 def test_extended_stay_compares_multicity_with_separate_longhaul_tickets(monkeypatch):
     monkeypatch.setenv("SERPAPI_KEY", "test-key")
-    cfg = make_cfg(honeymoon=[{
+    cfg = make_cfg(side_trips=[{
         "id": "seoul", "name": "Seoul", "country": "South Korea", "airports": ["ICN"],
         "start_dates": ["2027-03-15"], "end_dates": ["2027-03-19"], "extended_stay": True,
     }])

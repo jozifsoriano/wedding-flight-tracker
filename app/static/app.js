@@ -17,13 +17,18 @@ const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValu
 async function api(path, opts) {
   const r = await fetch(path, opts);
   if (r.status === 401 && !path.startsWith("/api/auth/")) { location.reload(); throw new Error("Login required"); }
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => ({}))).detail;
+    throw new Error(Array.isArray(detail) ? detail.map((d) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("; ") : detail || r.statusText);
+  }
   return r.json();
 }
 
 // ---------- tabs ----------
 document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+const WRITE_TABS = ["add-city", "import", "ask"];   // hidden in archived mode
 function showTab(name) {
+  if (data?.trip.archived && WRITE_TABS.includes(name)) name = "best";
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => (t.hidden = t.id !== `tab-${name}`));
   try { localStorage.setItem("tab", name); } catch {}
@@ -31,6 +36,7 @@ function showTab(name) {
   if (name === "history") renderHistory();
   if (name === "searches") renderSearches();
   if (name === "slicktrip") renderSlicktrip();
+  if (name === "bookings") renderBookings();
 }
 
 // ---------- shared bits ----------
@@ -55,37 +61,37 @@ function hopTag(p) {
   return `<span class="tag hop" title="${esc(via)}">${p.hop_count} hop${p.hop_count > 1 ? "s" : ""}${note}</span>`;
 }
 
-// Same itinerary and dates through the other gateway, e.g. one-way business straight to DAD vs via SGN + hop.
-function gatewayCompare(plan) {
+// Same itinerary and dates through the other entry airport, e.g. straight to the primary destination vs via another airport + hop.
+function entryCompare(plan) {
   const same = data.plans.filter((p) => p.total != null && p.type === plan.type && p.destination_id === plan.destination_id &&
     p.airport === plan.airport && JSON.stringify(p.dates) === JSON.stringify(plan.dates));
   if (same.length < 2) return "";
-  return `<div class="meta gwcmp">Gateway: ${same.sort((a, b) => a.rank_score - b.rank_score).map((p) =>
-    `${p.hop_count === 0 ? `direct to ${esc(p.gateway)}` : `via ${esc(p.gateway)} + hop`} ${money(p.total)}`).join(" · ")}</div>`;
+  return `<div class="meta gwcmp">Entry airport: ${same.sort((a, b) => a.rank_score - b.rank_score).map((p) =>
+    `${p.hop_count === 0 ? `direct to ${esc(p.entry_airport)}` : `via ${esc(p.entry_airport)} + hop`} ${money(p.total)}`).join(" · ")}</div>`;
 }
 
 function planDates(p) {
   const d = p.dates;
-  if (p.type === "wedding") return `Leave ${fmtDate(d.outbound)} · home ${fmtDate(d.home)}`;
-  return `Leave ${fmtDate(d.outbound)} · honeymoon ${fmtDate(d.honeymoon_start)}–${fmtDate(d.honeymoon_end)}` + (d.home ? ` · home ${fmtDate(d.home)}` : "");
+  if (p.type === "primary_only") return `Leave ${fmtDate(d.outbound)} · home ${fmtDate(d.home)}`;
+  return `Leave ${fmtDate(d.outbound)} · side trip ${fmtDate(d.side_trip_start)}–${fmtDate(d.return_from)}` + (d.home ? ` · home ${fmtDate(d.home)}` : "");
 }
 
 function comparisonNote(plan) {
   if (!["open_jaw", "multicity"].includes(plan.type) ||
       !data.destinations.find((d) => d.id === plan.destination_id)?.extended_stay) return "";
-  const sameItinerary = (p) => p.destination_id === plan.destination_id && p.gateway === plan.gateway &&
-    p.dates.outbound === plan.dates.outbound && p.dates.honeymoon_start === plan.dates.honeymoon_start &&
-    p.dates.honeymoon_end === plan.dates.honeymoon_end && p.airport === plan.airport;
+  const sameItinerary = (p) => p.destination_id === plan.destination_id && p.entry_airport === plan.entry_airport &&
+    p.dates.outbound === plan.dates.outbound && p.dates.side_trip_start === plan.dates.side_trip_start &&
+    p.dates.return_from === plan.dates.return_from && p.airport === plan.airport;
   const otherType = plan.type === "multicity" ? "open_jaw" : "multicity";
   const other = data.plans.find((p) => p.type === otherType && sameItinerary(p));
   if (!other) return plan.type === "open_jaw" && !data.status.serpapi_enabled
-    ? "Multi-city ticket comparison requires SerpApi; this total includes the separate DAD hop."
+    ? "Multi-city ticket comparison requires SerpApi; this total includes the separate hop."
     : "";
   if (plan.total == null || other.total == null) return "Comparison needs prices for both ticket options.";
   const delta = Math.abs(plan.total - other.total);
   if (delta === 0) return "Multi-city and separate long-haul tickets are currently the same price.";
   const cheaper = plan.type === "multicity" ? plan.total < other.total : other.total < plan.total;
-  return `${cheaper ? "Multi-city saves" : "Separate long-haul tickets save"} ${money(delta)}; both totals include the separate DAD hop.`;
+  return `${cheaper ? "Multi-city saves" : "Separate long-haul tickets save"} ${money(delta)}; both totals include the separate hop.`;
 }
 
 function sparkline(points) {
@@ -115,25 +121,25 @@ function bestTrips() {
 
 function renderBest() {
   const { best, trips } = bestTrips();
-  const top = best.find((p) => p.type !== "wedding");
-  const wedding = best.find((p) => p.type === "wedding");
+  const top = best.find((p) => p.type !== "primary_only");
+  const base = best.find((p) => p.type === "primary_only");
   $("#hero").innerHTML = top ? `
-    <div><div class="label">Cheapest wedding + honeymoon</div><div class="big">${money(top.total)}</div>
-      <div class="meta">${money(top.per_person)} per person · for ${data.trip.adults}</div></div>
-    <div><div class="label">Honeymoon</div><h2>${esc(top.destination)}</h2><div class="meta">${esc(top.type_label)} · via ${esc(top.gateway)}</div></div>
-    ${wedding ? `<div><div class="label">Wedding flights alone</div><div class="price">${money(wedding.total)}</div>
-    <div class="meta">so the honeymoon adds ${money(top.total - wedding.total)}</div></div>` : ""}
+    <div><div class="label">Cheapest trip with a side trip</div><div class="big">${money(top.total)}</div>
+      <div class="meta">${money(top.per_person)} per person · for ${data.trip.party_size}</div></div>
+    <div><div class="label">Side trip</div><h2>${esc(top.destination)}</h2><div class="meta">${esc(top.type_label)} · via ${esc(top.entry_airport)}</div></div>
+    ${base ? `<div><div class="label">Primary destination alone</div><div class="price">${money(base.total)}</div>
+    <div class="meta">so the side trip adds ${money(top.total - base.total)}</div></div>` : ""}
     ${comparisonNote(top) ? `<div class="meta">${esc(comparisonNote(top))}</div>` : ""}`
     : `<div><div class="label">No complete prices yet</div><p class="meta">The first refresh takes a few minutes (each search waits a bit to stay polite to Google). Check the Searches tab for progress.</p></div>`;
 
   $("#best-grid").innerHTML = trips.map((p) => `
     <article class="card">
       <div class="card-head">
-        <div><h3>${esc(p.destination)}</h3><div class="meta">${p.total == null ? (p.noDirect ? "Every plan needs a hop flight" : "Tracking · awaiting prices") : `${esc(p.type_label)} · via ${esc(p.gateway)}${p.airport ? " · " + esc(p.airport) : ""} ${hopTag(p)}`}</div></div>
+        <div><h3>${esc(p.destination)}</h3><div class="meta">${p.total == null ? (p.noDirect ? "Every plan needs a hop flight" : "Tracking · awaiting prices") : `${esc(p.type_label)} · via ${esc(p.entry_airport)}${p.airport ? " · " + esc(p.airport) : ""} ${hopTag(p)}`}</div></div>
         <div style="text-align:right"><div class="price">${money(p.total)}</div><div class="meta">${p.total == null ? "estimate pending" : `${money(p.per_person)} pp`}</div></div>
       </div>
       ${p.total != null ? `<div class="meta">${planDates(p)}</div>` : ""}
-      ${p.total != null ? gatewayCompare(p) : ""}
+      ${p.total != null ? entryCompare(p) : ""}
       ${comparisonNote(p) ? `<div class="meta">${esc(comparisonNote(p))}</div>` : ""}
       ${sparkline(sparks[p.destination_id])}
       ${legsList(p)}
@@ -158,24 +164,24 @@ async function renderAlts(el) {
   const m = a.matrix, f = a.flex;
   const hasPrices = a.priced > 0;
   const cell = (c) => c == null ? `<td class="num muted">—</td>` : `<td class="num${c.best ? " best-cell" : ""}${c.core ? " core-cell" : ""}"
-    title="${esc(c.type_label)} via ${esc(c.gateway)}${c.airport ? " · " + esc(c.airport) : ""} · home ${esc(fmtDate(c.home))}${c.hop_count ? " · " + c.hop_count + " hop" : ""}">
+    title="${esc(c.type_label)} via ${esc(c.entry_airport)}${c.airport ? " · " + esc(c.airport) : ""} · home ${esc(fmtDate(c.home))}${c.hop_count ? " · " + c.hop_count + " hop" : ""}">
     <b>${money(c.total)}</b><div class="small muted">${esc(c.type.replace("_", " "))}${c.hop_count ? " · hop" : ""}</div></td>`;
   const near = a.near_dates;
   const when = f.last_run ? `Last flexible search ${fmtWhen(f.last_run.finished_at || f.last_run.started_at)} · ${f.last_run.ok} ok, ${f.last_run.errors} failed` : "Flexible dates not searched yet";
   const running = f.running || (data.status.running && data.status.mode === "flex");
   body.classList.remove("muted", "small");
   body.innerHTML = `
-    ${near.flag ? `<div class="near-flag">A cheaper plan exists within ±1 day of your dates: ${money(near.near_best.total)} (leave ${fmtDate(near.near_best.dates.outbound)}, honeymoon ends ${fmtDate(near.near_best.dates.honeymoon_end || near.near_best.dates.home)}) — saves ${money(near.savings)}.</div>` : ""}
+    ${near.flag ? `<div class="near-flag">A cheaper plan exists within ±1 day of your dates: ${money(near.near_best.total)} (leave ${fmtDate(near.near_best.dates.outbound)}, last stop ${fmtDate(near.near_best.dates.return_from || near.near_best.dates.home)}) — saves ${money(near.savings)}.</div>` : ""}
     ${hasPrices ? `<div class="table-wrap"><table class="data matrix">
-      <thead><tr><th>Leave DFW ↓ / leave honeymoon →</th>${m.ends.map((e) => `<th class="num${m.core_ends.includes(e) ? " core-cell" : ""}">${fmtDate(e)}</th>`).join("")}</tr></thead>
+      <thead><tr><th>Leave home ↓ / leave last stop →</th>${m.ends.map((e) => `<th class="num${m.core_ends.includes(e) ? " core-cell" : ""}">${fmtDate(e)}</th>`).join("")}</tr></thead>
       <tbody>${m.rows.map((r) => `<tr><th${r.core ? ` class="core-cell"` : ""}>${fmtDate(r.outbound)}</th>${r.cells.map(cell).join("")}</tr>`).join("")}</tbody></table></div>
-      <p class="muted small">Cheapest total for ${data.trip.adults} per date pair (highlighted = best overall, outlined = your core dates). Home by ${esc(fmtDate(f.latest_home_arrival))} at the latest. — means not priced yet.</p>
+      <p class="muted small">Cheapest total for ${data.trip.party_size} per date pair (highlighted = best overall, outlined = your core dates). Home by ${esc(fmtDate(f.latest_home_arrival))} at the latest. — means not priced yet.</p>
       <ol class="alt-list">${a.top.map((t) => `<li><b>${money(t.total)}</b> ${t.delta ? `<span class="muted">(+${money(t.delta)})</span>` : `<span class="tag direct">cheapest</span>`}
-        ${esc(t.type_label)} via ${esc(t.gateway)}${t.airport ? " · " + esc(t.airport) : ""} ${hopTag(t)}
-        <div class="muted small">Leave ${fmtDate(t.dates.outbound)} · ${t.dates.honeymoon_end ? `honeymoon ends ${fmtDate(t.dates.honeymoon_end)} · ` : ""}home ${fmtDate(t.dates.home || t.dates.honeymoon_end)}${t.core ? " · core dates" : ""}</div></li>`).join("")}</ol>` : `<p class="muted small">No priced plans yet.</p>`}
-    <div class="form-actions"><button class="btn flex-btn" type="button"${running || !f.enabled ? " disabled" : ""}>Search flexible dates</button>
+        ${esc(t.type_label)} via ${esc(t.entry_airport)}${t.airport ? " · " + esc(t.airport) : ""} ${hopTag(t)}
+        <div class="muted small">Leave ${fmtDate(t.dates.outbound)} · ${t.dates.return_from ? `last stop ${fmtDate(t.dates.return_from)} · ` : ""}home ${fmtDate(t.dates.home || t.dates.return_from)}${t.core ? " · core dates" : ""}</div></li>`).join("")}</ol>` : `<p class="muted small">No priced plans yet.</p>`}
+    <div class="form-actions"><button class="btn flex-btn write-only" type="button"${running || !f.enabled ? " disabled" : ""}>Search flexible dates</button>
       <span class="muted small flex-status">${f.enabled ? (running ? `Searching… ${data.status.progress + 1}/${data.status.total}` : esc(when)) : "Add a flex section to config.yaml to enable this."}</span></div>
-    ${f.enabled ? `<p class="muted small">Prices ${f.outbound.map(fmtDate).join(" / ")} out and ${f.honeymoon_end.map(fmtDate).join(" / ")} back for this destination's ${f.top_candidates} cheapest plans. Uses extra searches (SerpApi budget counts); not part of the scheduled refresh.</p>` : ""}`;
+    ${f.enabled ? `<p class="muted small">Prices ${f.outbound.map(fmtDate).join(" / ")} out and ${f.return_from.map(fmtDate).join(" / ")} back for this destination's ${f.top_candidates} cheapest plans. Uses extra searches (SerpApi budget counts); not part of the scheduled refresh.</p>` : ""}`;
   body.querySelector(".flex-btn").onclick = async () => {
     const status = body.querySelector(".flex-status");
     try { await api(`/api/flex/run?destination_id=${encodeURIComponent(id)}`, { method: "POST" }); status.textContent = "Started…"; }
@@ -192,18 +198,18 @@ function fillSelect(sel, entries, keep) {
 }
 
 function renderPlans() {
-  const dests = [["wedding-only", "Wedding only"], ...data.destinations.map((d) => [d.id, `${d.name}, ${d.country}`])];
+  const dests = [["primary-only", "Primary destination only"], ...data.destinations.map((d) => [d.id, `${d.name}, ${d.country}`])];
   fillSelect($("#f-dest"), dests, true);
   fillSelect($("#f-type"), Object.entries(data.plan_types), true);
-  fillSelect($("#f-gw"), data.trip.gateways.map((g) => [g, g]), true);
+  fillSelect($("#f-gw"), data.trip.entry_airports.map((g) => [g, g]), true);
   const fd = $("#f-dest").value, ft = $("#f-type").value, fg = $("#f-gw").value, fc = $("#f-complete").checked;
-  const rows = data.plans.filter((p) => (!fd || p.destination_id === fd) && (!ft || p.type === ft) && (!fg || p.gateway === fg) && (!fc || p.total != null) && (!noHop || p.hop_count === 0));
+  const rows = data.plans.filter((p) => (!fd || p.destination_id === fd) && (!ft || p.type === ft) && (!fg || p.entry_airport === fg) && (!fc || p.total != null) && (!noHop || p.hop_count === 0));
   $("#plans-table").innerHTML = `
-    <thead><tr><th>Destination</th><th>Plan</th><th>Gateway</th><th>Dates</th><th class="num">Total for ${data.trip.adults}</th><th class="num">Per person</th><th>Breakdown</th></tr></thead>
+    <thead><tr><th>Destination</th><th>Plan</th><th>Entry airport</th><th>Dates</th><th class="num">Total for ${data.trip.party_size}</th><th class="num">Per person</th><th>Breakdown</th></tr></thead>
     <tbody>${rows.slice(0, 400).map((p) => `<tr>
       <td>${esc(p.destination)}${p.airport ? ` <span class="tag">${esc(p.airport)}</span>` : ""}</td>
       <td>${esc(p.type_label)}${comparisonNote(p) ? `<div class="muted small">${esc(comparisonNote(p))}</div>` : ""}</td>
-      <td>${esc(p.gateway)} ${hopTag(p)}</td><td>${planDates(p)}</td>
+      <td>${esc(p.entry_airport)} ${hopTag(p)}</td><td>${planDates(p)}</td>
       <td class="num"><b>${money(p.total)}</b></td><td class="num">${money(p.per_person)}</td>
       <td><details><summary>${p.components.length} flights</summary>${legsList(p)}</details></td>
     </tr>`).join("") || `<tr><td colspan="7" class="muted">No plans match.</td></tr>`}</tbody>`;
@@ -217,12 +223,12 @@ $("#f-nohop").addEventListener("change", (e) => {
 });
 
 // ---------- history ----------
-const SERIES = { rt_side: "--series-1", open_jaw: "--series-2", multicity: "--series-3", wedding: "--series-1" };
+const SERIES = { rt_side: "--series-1", open_jaw: "--series-2", multicity: "--series-3", primary_only: "--series-1" };
 
 async function renderHistory() {
   const sel = $("#h-dest");
   if (!sel.options.length) {
-    fillSelect(sel, [...data.destinations.map((d) => [d.id, `${d.name}, ${d.country}`]), ["wedding-only", "Wedding only"]], false);
+    fillSelect(sel, [...data.destinations.map((d) => [d.id, `${d.name}, ${d.country}`]), ["primary-only", "Primary destination only"]], false);
     try { const saved = localStorage.getItem("h-dest"); if (saved) sel.value = saved; } catch {}
   }
   const id = sel.value;
@@ -266,7 +272,7 @@ async function renderHistory() {
 }
 $("#h-dest").addEventListener("change", () => { try { localStorage.setItem("h-dest", $("#h-dest").value); } catch {} renderHistory(); });
 
-// ---------- honeymoon ideas ----------
+// ---------- side-trip ideas ----------
 function renderIdeas() {
   const best = Object.fromEntries(data.best_by_destination.map((p) => [p.destination_id, p]));
   $("#ideas-grid").innerHTML = data.destinations.map((d) => {
@@ -274,11 +280,11 @@ function renderIdeas() {
     return `<article class="card">
       <div class="card-head">
         <div><h3>${esc(d.name)}</h3><div class="meta">${esc(d.country)} · ${d.airports.map(esc).join(", ")}</div></div>
-        <div style="text-align:right"><div class="price">${money(p?.total)}</div><div class="meta">${p ? "full trip for " + data.trip.adults : "not priced yet"}</div></div>
+        <div style="text-align:right"><div class="price">${money(p?.total)}</div><div class="meta">${p ? "full trip for " + data.trip.party_size : "not priced yet"}</div></div>
       </div>
       <dl>
-        <dt>March</dt><dd>${esc(d.march)}</dd>
-        <dt>From DAD</dt><dd>${esc(d.from_dad)}</dd>
+        <dt>Season</dt><dd>${esc(d.season)}</dd>
+        <dt>From ${esc(data.trip.primary_destination)}</dt><dd>${esc(d.from_primary)}</dd>
         <dt>Vibe</dt><dd>${esc(d.vibe)}</dd>
         <dt>Entry</dt><dd>${esc(d.entry)}</dd>
       </dl>
@@ -288,8 +294,8 @@ function renderIdeas() {
 }
 
 function renderAddCity() {
-  if (!$("#city-start-date").value) $("#city-start-date").value = data.trip.dates.honeymoon_start[0] || "";
-  if (!$("#city-end-date").value) $("#city-end-date").value = data.trip.dates.honeymoon_end[0] || "";
+  if (!$("#city-start-date").value) $("#city-start-date").value = data.trip.dates.side_trip_start[0] || "";
+  if (!$("#city-end-date").value) $("#city-end-date").value = data.trip.dates.return_from[0] || "";
 }
 
 $("#add-city-form").addEventListener("submit", async (event) => {
@@ -405,14 +411,14 @@ async function renderSearches() {
       <div><span class="muted small">Next refresh</span><b>${fmtWhen(s.next_run)}</b></div>
       <div><span class="muted small">SerpApi</span><b>${s.serpapi_enabled ? `${s.serpapi_used_this_month} / ${s.serpapi_budget} this month` : "off"}</b></div>
     </div>
-    <button id="reload-btn" class="btn ghost">Reload config.yaml</button> <span id="reload-msg" class="muted small"></span>`;
+    <button id="reload-btn" class="btn ghost write-only">Reload config.yaml</button> <span id="reload-msg" class="muted small"></span>`;
   $("#reload-btn").onclick = async () => {
     try { const r = await api("/api/reload", { method: "POST" }); $("#reload-msg").textContent = `Reloaded — ${r.searches} searches.`; load(); }
     catch (e) { $("#reload-msg").textContent = e.message; }
   };
   const rows = await api("/api/searches");
   $("#searches-table").innerHTML = `
-    <thead><tr><th>Search</th><th>Type</th><th>Cabin</th><th>Source</th><th class="num">Cheapest for ${data.trip.adults}</th><th>Level</th><th>Checked</th><th>Best option</th></tr></thead>
+    <thead><tr><th>Search</th><th>Type</th><th>Cabin</th><th>Source</th><th class="num">Cheapest for ${data.trip.party_size}</th><th>Level</th><th>Checked</th><th>Best option</th></tr></thead>
     <tbody>${rows.map((r) => {
       const l = r.last, o = l?.offers?.[0];
       return `<tr>
@@ -432,7 +438,11 @@ $("#run-btn").addEventListener("click", async () => {
 
 function renderHeader() {
   const t = data.trip, s = data.status;
-  $("#trip-summary").textContent = `${t.adults} travelers · ${t.home} → ${t.wedding_city} · ${t.cabins.long_haul} long-haul, ${t.cabins.regional} regional · leaving ${t.dates.outbound.map(fmtDate).join(" / ")}`;
+  $("#app-title").textContent = t.name;
+  document.title = t.name;
+  document.body.classList.toggle("archived", !!t.archived);
+  $("#archive-banner").hidden = !t.archived;
+  $("#trip-summary").textContent = `${t.party_size} travelers · ${t.home_airports.join("/")} → ${t.primary_destination} · ${t.cabins.long_haul} long-haul, ${t.cabins.regional} regional · leaving ${t.dates.outbound.map(fmtDate).join(" / ")}`;
   $("#run-btn").disabled = s.running;
   $("#run-status").textContent = s.running
     ? `${s.mode === "flex" ? "Searching flexible dates" : "Refreshing"} ${s.progress + 1}/${s.total}: ${s.current || ""}`
@@ -612,3 +622,73 @@ $("#migrate-btn").addEventListener("click", async () => {
   } catch (e) { msg.textContent = e.message; } finally { $("#migrate-btn").disabled = false; renderMigration(); }
 });
 renderMigration();
+
+// --- Bookings ---
+function bookingRoute(legs) {
+  return legs.map((l) => `${l.origin}→${l.destination} ${fmtDate(l.date)}${l.flight_number ? " " + l.flight_number : ""}`).join(", ");
+}
+
+function bookingCompare(c) {
+  if (!c) return `<span class="muted small">no tracked price</span>`;
+  const diff = c.delta_usd === 0 ? "same as tracked" : c.delta_usd > 0 ? `${usd(c.delta_usd)} above tracked` : `${usd(-c.delta_usd)} below tracked`;
+  const note = c.comparable ? esc(c.label) : `${esc(c.label)} · not like-for-like`;
+  return `<b>${usd(c.best_tracked_usd)}</b><br><span class="muted small">${diff}</span><br><span class="muted small">${note}</span>`;
+}
+
+async function renderBookings() {
+  try {
+    const d = await api("/api/bookings");
+    const archived = data?.trip.archived;
+    $("#bk-summary").textContent = d.totals.count
+      ? `${d.totals.count} bookings · ${usd(d.totals.spent_usd)} committed (booked, ticketed or flown)`
+      : "No bookings yet.";
+    $("#bk-table").innerHTML = `
+      <thead><tr><th>Vendor</th><th>Status</th><th>Flights</th><th>Cabin</th><th class="num">Booked total</th><th>Best tracked now</th><th>Details</th>${archived ? "" : "<th></th>"}</tr></thead>
+      <tbody>${d.bookings.map((b) => `<tr>
+        <td>${esc(b.vendor)}${b.booked_at ? `<br><span class="muted small">${esc(b.booked_at)}</span>` : ""}</td>
+        <td><span class="tag">${esc(b.status)}</span></td>
+        <td class="small">${esc(bookingRoute(b.legs))}</td>
+        <td>${esc(b.cabin)}<br><span class="muted small">${b.travelers} traveler${b.travelers > 1 ? "s" : ""}</span></td>
+        <td class="num"><b>${usd(b.total_usd)}</b></td>
+        <td>${bookingCompare(b.comparison)}</td>
+        <td class="small">${b.confirmation ? `Conf. ${esc(b.confirmation)}<br>` : ""}${esc(b.notes)}</td>
+        ${archived ? "" : `<td><button class="btn ghost bk-del" data-id="${esc(b.id)}" type="button">Delete</button></td>`}
+      </tr>`).join("") || `<tr><td colspan="8" class="muted">Nothing booked yet.</td></tr>`}</tbody>`;
+    document.querySelectorAll(".bk-del").forEach((btn) => btn.addEventListener("click", async () => {
+      if (!confirm("Delete this booking?")) return;
+      try { await api(`/api/bookings/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" }); } catch (e) { $("#bk-msg").textContent = e.message; }
+      renderBookings();
+    }));
+  } catch (e) { $("#bk-summary").textContent = e.message; }
+}
+
+// One leg per line: FROM TO YYYY-MM-DD FLIGHT [airline words]
+function parseBookingLegs(text) {
+  return text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+    const [origin, destination, date, flight_number = "", ...airline] = line.split(/\s+/);
+    return { origin, destination, date, flight_number, airline: airline.join(" ") || null };
+  });
+}
+
+$("#bk-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("#bk-add"), message = $("#bk-msg");
+  button.disabled = true;
+  message.textContent = "Saving…";
+  const payload = {
+    vendor: $("#bk-vendor").value, total_usd: Number($("#bk-total").value), cabin: $("#bk-cabin").value,
+    travelers: Number($("#bk-travelers").value), status: $("#bk-status").value,
+    booked_at: $("#bk-booked-at").value || null, confirmation: $("#bk-confirmation").value,
+    notes: $("#bk-notes").value, legs: parseBookingLegs($("#bk-legs").value),
+  };
+  try {
+    await api("/api/bookings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    message.textContent = "Added.";
+    $("#bk-form").reset();
+    renderBookings();
+  } catch (e) {
+    message.textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+});

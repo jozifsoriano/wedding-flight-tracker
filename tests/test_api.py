@@ -29,7 +29,7 @@ def test_index_serves_dashboard(client):
 
 def test_overview_with_no_data(client, cfg):
     body = client.get("/api/overview").json()
-    assert body["trip"]["home"] == "DFW" and body["trip"]["adults"] == 2
+    assert body["trip"]["home_airports"] == ["DFW"] and body["trip"]["party_size"] == 2
     assert [d["id"] for d in body["destinations"]] == ["tokyo"]
     assert body["best_by_destination"] == []
     assert [p["destination_id"] for p in body["dashboard_trips"]] == ["tokyo"]
@@ -40,7 +40,7 @@ def test_overview_with_no_data(client, cfg):
 
 
 def test_unpriced_destinations_appear_on_best_trips_dashboard(client, monkeypatch):
-    cfg = make_cfg(honeymoon=[
+    cfg = make_cfg(side_trips=[
         {"id": "seoul", "name": "Seoul", "country": "South Korea", "airports": ["ICN"],
          "start_dates": ["2027-03-15"], "end_dates": ["2027-03-19"], "extended_stay": True},
         {"id": "saigon", "name": "Saigon", "country": "Vietnam", "airports": ["SGN"],
@@ -59,7 +59,7 @@ def test_overview_with_prices_and_run(client, cfg):
     db.runs.insert_one({"_id": "r1", "started_at": at(1), "finished_at": at(1, 1), "searches": 6, "ok": 6, "errors": 0})
     body = client.get("/api/overview").json()
     assert [(p["destination_id"], p["total"]) for p in body["best_by_destination"]] == [
-        ("wedding-only", 1000), ("tokyo", 2000)]
+        ("primary-only", 1000), ("tokyo", 2000)]
     assert len(body["best_by_destination_type"]) == 3
     assert body["status"]["last_run"] == {"started_at": "2026-10-01T00:00:00+00:00",
                                           "finished_at": "2026-10-01T01:00:00+00:00",
@@ -137,7 +137,7 @@ def test_run_now_conflict_when_running(client, monkeypatch):
 
 
 def test_reload_config(client, monkeypatch):
-    new = make_cfg(gateways=["DAD", "SGN"])
+    new = make_cfg(entry_airports=["DAD", "SGN"])
     scheduled = []
     monkeypatch.setattr(main, "load_config", lambda: new)
     monkeypatch.setattr(main, "schedule_job", lambda run_now: scheduled.append(run_now))
@@ -170,8 +170,8 @@ def test_add_destination_persists_itinerary_dates_and_reloads_config(client, mon
     assert response.status_code == 201
     assert response.json()["destination"]["id"] == "seoul"
     assert response.json()["searches"] > 0
-    assert main.cfg.honeymoon[-1].model_dump()["start_dates"] == ["2027-03-15"]
-    assert main.cfg.honeymoon[-1].extended_stay is True
+    assert main.cfg.side_trips[-1].model_dump()["start_dates"] == ["2027-03-15"]
+    assert main.cfg.side_trips[-1].extended_stay is True
     assert (tmp_path / "user-data" / "user_destinations.yaml").exists()
 
 

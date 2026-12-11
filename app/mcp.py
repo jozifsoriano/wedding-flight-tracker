@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
-INSTRUCTIONS = ("Tools for the wedding flight tracker. Only destinations managed by the app can be changed "
+INSTRUCTIONS = ("Tools for the trip flight tracker. Only destinations managed by the app can be changed "
                 "(config.yaml ones until the user moves them into the app); SlickTrip flight searches defined in "
                 "config.yaml are read-only. Removing a destination or search needs the user's approval in the "
                 "Ask Claude tab.")
@@ -57,7 +57,7 @@ def handle(message: Any, tools: dict[str, Tool]) -> dict | None:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
             "protocolVersion": asked if asked in SUPPORTED_VERSIONS else SUPPORTED_VERSIONS[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "wedding-flight-tracker", "version": "1.0"},
+            "serverInfo": {"name": "trip-flight-tracker", "version": "1.0"},
             "instructions": INSTRUCTIONS}}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}

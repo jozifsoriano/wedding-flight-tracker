@@ -84,7 +84,7 @@ def revoke(token: str) -> None:
 
 
 def trip_context(best_trips: list[dict], limit: int = 6) -> str:
-    lines = [f"- {p['destination']} ({p['type']}): ${p['total']:,.0f} total for both travelers"
+    lines = [f"- {p['destination']} ({p['type']}): ${p['total']:,.0f} total for the whole party"
              for p in best_trips if p.get("total") is not None][:limit]
     return "Cheapest trips currently tracked:\n" + "\n".join(lines) if lines else "No complete trip prices tracked yet."
 

@@ -191,3 +191,7 @@ pre.code {
   .hero .big { font-size: 32px; }
   .chart-box { height: 280px; }
 }
+
+/* archived mode: read-only record */
+.banner { background: #fff4d6; color: #5c4400; border-bottom: 1px solid #e6c866; text-align: center; padding: 6px 12px; font-size: 14px; }
+body.archived .write-only { display: none !important; }

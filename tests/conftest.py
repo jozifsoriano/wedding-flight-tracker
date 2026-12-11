@@ -12,7 +12,7 @@ import mongomock  # noqa: E402
 import pytest  # noqa: E402
 
 from app import assistant, auth, db  # noqa: E402
-from app.config import Config  # noqa: E402
+from app.config import LEGACY_REGIONAL_AIRPORTS, Config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -20,15 +20,15 @@ def mdb(monkeypatch):
     """Every test gets a fresh in-memory Mongo and no SerpApi key from the real environment."""
     monkeypatch.delenv("SERPAPI_KEY", raising=False)
     for name in ("APP_PASSWORD_HASH", "SESSION_SECRET", "APP_URL", "CLAUDE_BRIDGE_URL", "CLAUDE_BRIDGE_TOKEN",
-                 "APP_BASE_URL", "BRIDGE_URL", "BRIDGE_TOKEN", "GUI_SEARCHES_PATH"):
+                 "APP_BASE_URL", "BRIDGE_URL", "BRIDGE_TOKEN", "GUI_SEARCHES_PATH", "TRACKER_MODE"):
         monkeypatch.delenv(name, raising=False)
     # module-level state must not leak between tests (login throttle, live tools tokens)
     monkeypatch.setattr(auth, "_failures", {})
     monkeypatch.setattr(assistant, "_tokens", {})
     client = mongomock.MongoClient(tz_aware=True)
-    database = client["wedding_flights_test"]
+    database = client["trip_flights_test"]
     monkeypatch.setattr(db, "db", database)
-    for name in ("quotes", "plan_history", "runs", "actions", "slicktrip_prices"):
+    for name in ("quotes", "plan_history", "runs", "actions", "slicktrip_prices", "bookings"):
         monkeypatch.setattr(db, name, database[name])
     db.ensure_indexes()
     yield database

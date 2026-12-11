@@ -50,7 +50,7 @@ def test_run_all_stores_quotes_runs_and_plan_history(monkeypatch, cfg, alerts, n
     assert run["finished_at"] >= run["started_at"]
 
     history = {(r["destination_id"], r["type"]): r["total"] for r in db.plan_history.find({"run_id": run_id})}
-    assert history == {("wedding-only", "wedding"): 1000, ("tokyo", "rt_side"): 2000, ("tokyo", "open_jaw"): 3000}
+    assert history == {("primary-only", "primary_only"): 1000, ("tokyo", "rt_side"): 2000, ("tokyo", "open_jaw"): 3000}
 
     assert alerts == []                        # first run: nothing to compare against, no target
     assert tracker.state["running"] is False
@@ -61,7 +61,7 @@ def test_failed_search_is_recorded_and_run_continues(monkeypatch, cfg, alerts):
     def price_for(s):
         if s.kind == "longhaul_home":
             raise RuntimeError("No flights found")
-        if s.kind == "honeymoon_back":
+        if s.kind == "side_back":
             return None
         return 1000
 
@@ -71,11 +71,11 @@ def test_failed_search_is_recorded_and_run_continues(monkeypatch, cfg, alerts):
     home = db.quotes.find_one({"kind": "longhaul_home"})
     assert home["min_price"] is None and home["offers"] == []
     assert home["error"] == "No flights found on Google for this route/date/cabin"
-    assert db.quotes.find_one({"kind": "honeymoon_back"})["error"] == "no prices returned"
+    assert db.quotes.find_one({"kind": "side_back"})["error"] == "no prices returned"
 
     run = db.runs.find_one({"_id": run_id})
     assert (run["ok"], run["errors"]) == (4, 2)
-    assert {r["type"] for r in db.plan_history.find()} == {"wedding", "rt_side"}   # open jaw is unpriced
+    assert {r["type"] for r in db.plan_history.find()} == {"primary_only", "rt_side"}   # open jaw is unpriced
 
 
 def test_google_retry_after_transient_error(monkeypatch, cfg, no_waiting):
@@ -164,7 +164,7 @@ def seed_history(dest_id, total):
 
 def test_alert_on_drop_beyond_min_pct(monkeypatch, cfg, alerts):
     seed_history("tokyo", 2100)   # new best is 2000: a 4.8% drop, above the default 3%
-    seed_history("wedding-only", 1010)   # 1% drop: below threshold
+    seed_history("primary-only", 1010)   # 1% drop: below threshold
     fake_google(monkeypatch, lambda s: 1000)
     tracker.run_all(cfg)
     assert len(alerts) == 1
@@ -176,7 +176,7 @@ def test_alert_on_drop_beyond_min_pct(monkeypatch, cfg, alerts):
 
 def test_no_alert_when_not_a_new_low(monkeypatch, cfg, alerts):
     seed_history("tokyo", 1500)
-    seed_history("wedding-only", 1000)
+    seed_history("primary-only", 1000)
     fake_google(monkeypatch, lambda s: 1000)
     tracker.run_all(cfg)
     assert alerts == []
@@ -186,6 +186,6 @@ def test_alert_when_under_target_total(monkeypatch, alerts):
     cfg = make_cfg(alerts={"target_total": 1500})
     fake_google(monkeypatch, lambda s: 1000)
     tracker.run_all(cfg)
-    # Only the wedding-only baseline (1000) is under target; Tokyo's best is 2000.
-    assert [a[0] for a in alerts] == ["✈️ New low: Wedding only"]
+    # Only the primary-only baseline (1000) is under target; Tokyo's best is 2000.
+    assert [a[0] for a in alerts] == ["✈️ New low: Primary destination only"]
     assert "(was" not in alerts[0][1]

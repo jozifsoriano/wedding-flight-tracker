@@ -1,0 +1,49 @@
+# Minimal config for the trip flight tracker. Copy to config.yaml and edit; restart the container (or use
+# "Reload config" in the web UI) afterwards. See config.wedding.example.yaml for every option in use.
+
+name: My trip            # shown in the dashboard header
+party:
+  size: 2                # travelers (prices are totals for the whole party)
+currency: USD
+
+home_airports: [JFK]       # where you fly from and back to
+primary_destination: LIS   # the airport (or city code) every plan reaches
+# entry_airports: [LIS]    # optional: other arrival airports to compare (a hop to the primary destination is priced)
+
+cabins:
+  long_haul: economy       # home <-> destination
+  regional: economy        # hops and side-trip flights
+
+# Every combination of these dates is searched, so keep each list short (1-3 dates).
+dates:
+  outbound: ["2027-05-01"]       # leave home
+  return_from: ["2027-05-10"]    # leave the last stop (the destination, or the end of a side trip) for home
+  # side_trip_start: ["2027-05-05"]   # only needed if you add side trips below
+
+schedule:
+  interval_hours: 12
+  request_delay_seconds: 8
+  run_on_startup: true
+
+providers:
+  default: google          # free Google Flights scrape; "serpapi" needs SERPAPI_KEY
+
+alerts:
+  ntfy_url: ""
+  discord_webhook: ""
+  min_drop_pct: 3
+  target_total: 0          # also alert when a full trip is below this total; 0 = off
+
+# Optional side trips / extra stops, priced from the primary destination. Set side_trip_start above or give each its
+# own start_dates / end_dates. You can also add them in the app (Add a city tab).
+side_trips: []
+#  - id: porto
+#    name: Porto
+#    country: Portugal
+#    airports: [OPO]
+#    start_dates: ["2027-05-05"]
+#    end_dates: ["2027-05-08"]
+#    extended_stay: true    # true = no return hop to the primary destination
+
+# Optional exact itineraries priced through SlickTrip (needs the Claude bridge, see README).
+tracked_searches: []
