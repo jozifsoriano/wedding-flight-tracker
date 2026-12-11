@@ -57,7 +57,7 @@ def _price_searches(cfg: Config, searches: List[Search], run_id: str) -> Tuple[i
     for i, s in enumerate(searches):
         state.update(progress=i, current=s.label)
         doc = {**s.to_doc(), "run_id": run_id, "fetched_at": now(),
-               "booking_url": google_flights_url(s, cfg.party.adults, cfg.currency)}
+               "booking_url": google_flights_url(s, cfg.party.size, cfg.currency)}
         try:
             if s.provider == "serpapi":
                 if not cfg.serpapi_key:
@@ -65,7 +65,7 @@ def _price_searches(cfg: Config, searches: List[Search], run_id: str) -> Tuple[i
                 if serp_left <= 0:
                     raise RuntimeError("SerpApi monthly budget used up")
                 serp_left -= 1
-                doc.update(serpapi.search(s, cfg.party.adults, cfg.currency, cfg.serpapi_key))
+                doc.update(serpapi.search(s, cfg.party.size, cfg.currency, cfg.serpapi_key))
             else:
                 doc.update(_google_with_retry(s, cfg))
             doc["error"] = None if doc.get("min_price") else "no prices returned"
@@ -90,7 +90,7 @@ def flex_searches(cfg: Config, destination_id: str) -> List[Search]:
     rg, p = cfg.cabins.regional, cfg.providers.default
 
     def shape(pl):
-        return (pl["type"], pl["gateway"], pl["airport"], pl["dates"].get("honeymoon_start"))
+        return (pl["type"], pl["home_airport"], pl["entry_airport"], pl["airport"], pl["dates"].get("side_trip_start"))
 
     shapes = {shape(c) for c in candidates}
     wanted = set()
@@ -98,11 +98,11 @@ def flex_searches(cfg: Config, destination_id: str) -> List[Search]:
         if pl["destination_id"] != destination_id or shape(pl) not in shapes:
             continue
         wanted.update(c["key"] for c in pl["components"])
-        if pl["type"] == "rt_side":   # the honeymoon round trip may lose to two one-ways: price those too
-            dest = next(x for x in cfg.honeymoon if x.id == destination_id)
-            start = dest.fly_out_via or cfg.wedding_city
-            wanted.add(one_way("honeymoon_ow", rg, p, start, pl["airport"], pl["dates"]["honeymoon_start"]).key)
-            wanted.add(one_way("honeymoon_back", rg, p, pl["airport"], start, pl["dates"]["honeymoon_end"]).key)
+        if pl["type"] == "rt_side":   # the side-trip round trip may lose to two one-ways: price those too
+            dest = next(x for x in cfg.side_trips if x.id == destination_id)
+            start = dest.fly_out_via or cfg.primary_destination
+            wanted.add(one_way("side_ow", rg, p, start, pl["airport"], pl["dates"]["side_trip_start"]).key)
+            wanted.add(one_way("side_back", rg, p, pl["airport"], start, pl["dates"]["return_from"]).key)
     grid = [s for s in build_searches(cfg, dates=fd) if s.key in wanted]
     fresh_after = now() - timedelta(hours=cfg.schedule.interval_hours)
     fresh = {k for k, q in db.latest_quotes({s.key for s in grid}).items() if q["fetched_at"] >= fresh_after}
@@ -132,12 +132,12 @@ def run_flex(cfg: Optional[Config], destination_id: str) -> Optional[str]:
 
 def _google_with_retry(s, cfg: Config) -> dict:
     try:
-        return google.search(s, cfg.party.adults, cfg.currency)
+        return google.search(s, cfg.party.size, cfg.currency)
     except Exception as e:
         if "No flights found" in str(e):
             raise RuntimeError("No flights found on Google for this route/date/cabin") from None
         time.sleep(30)
-        return google.search(s, cfg.party.adults, cfg.currency)
+        return google.search(s, cfg.party.size, cfg.currency)
 
 
 def _record_plans(cfg: Config, run_id: str) -> None:
@@ -153,13 +153,14 @@ def _record_plans(cfg: Config, run_id: str) -> None:
     # Alert on new lows: compare each destination's best plan to its history.
     for dest_id, pl in best_by(plans, "destination_id").items():
         dest_id = dest_id[0]
-        prev = db.plan_history.find_one({"destination_id": dest_id}, sort=[("total", 1)])
+        prev = db.plan_history.find_one({"destination_id": {"$in": db.destination_id_variants(dest_id)}},
+                                        sort=[("total", 1)])
         drop_ok = prev and pl["total"] < prev["total"] * (1 - cfg.alerts.min_drop_pct / 100)
         under_target = cfg.alerts.target_total and pl["total"] <= cfg.alerts.target_total
         if drop_ok or under_target:
             was = f" (was ${prev['total']:,})" if prev else ""
             notify(cfg, f"✈️ New low: {pl['destination']}",
-                   f"${pl['total']:,} for 2{was} — {pl['type_label']} via {pl['gateway']}, "
+                   f"${pl['total']:,} for {cfg.party.size}{was} — {pl['type_label']} via {pl['entry_airport']}, "
                    f"leaving {pl['dates']['outbound']}",
                    pl["components"][0].get("url") or "")
 

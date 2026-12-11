@@ -1,5 +1,5 @@
 [Unit]
-Description=Claude Code bridge for the wedding flight tracker
+Description=Claude Code bridge for the trip flight tracker
 After=network-online.target
 
 [Service]

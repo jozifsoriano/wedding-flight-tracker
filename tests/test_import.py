@@ -52,8 +52,8 @@ def test_json_object_imports_both_kinds(imp):
     assert names(body["destinations"]) == ["Seoul", "Bangkok"]
     assert body["destinations"]["added"][0]["airports"] == ["ICN", "GMP"]
     assert body["searches"]["added"][0]["id"] == "dallas-to-da-nang"   # slug from the name
-    assert [d.id for d in main.cfg.honeymoon][-2:] == ["seoul", "bangkok"]
-    assert main.cfg.honeymoon[-2].extended_stay is False and main.cfg.honeymoon[-1].extended_stay is True
+    assert [d.id for d in main.cfg.side_trips][-2:] == ["seoul", "bangkok"]
+    assert main.cfg.side_trips[-2].extended_stay is False and main.cfg.side_trips[-1].extended_stay is True
     assert [t.id for t in main.cfg.tracked_searches] == ["dallas-to-da-nang"]
     assert (imp.store / "user_destinations.yaml").exists() and (imp.store / "user_searches.yaml").exists()
     assert any(a["kind"] == "import" for a in db.actions.find({}))
@@ -80,7 +80,7 @@ def test_unknown_fields_are_ignored_but_reported(imp):
     r = post(imp, json.dumps({"destinations": [{**SEOUL, "vibe": "neon"}], "notes": "x"})).json()
     assert names(r["destinations"]) == ["Seoul"]
     assert "destinations[0].vibe" in r["unknown_fields"] and "(top level).notes" in r["unknown_fields"]
-    assert main.cfg.honeymoon[-1].vibe == ""   # not copied from the input
+    assert main.cfg.side_trips[-1].vibe == ""   # not copied from the input
 
 
 def test_destinations_csv(imp):
@@ -105,10 +105,10 @@ def test_both_csvs_in_one_paste(imp):
 
 
 def test_dry_run_writes_nothing(imp):
-    before = [d.id for d in main.cfg.honeymoon]
+    before = [d.id for d in main.cfg.side_trips]
     r = post(imp, json.dumps({"destinations": [SEOUL], "searches": [ROUND_TRIP]}), dry_run=True).json()
     assert r["dry_run"] and names(r["destinations"]) == ["Seoul"] and len(r["searches"]["added"]) == 1
-    assert [d.id for d in main.cfg.honeymoon] == before and main.cfg.tracked_searches == []
+    assert [d.id for d in main.cfg.side_trips] == before and main.cfg.tracked_searches == []
     assert not imp.store.exists()
     assert db.actions.count_documents({}) == 0
 

@@ -12,7 +12,7 @@ def test_search_key_and_label():
     assert ow.key == "one-way|business|DFW-DAD@2027-03-05"
     assert ow.label == "DFW → DAD 2027-03-05"
 
-    rt = round_trip("honeymoon_rt", "economy", "google", "DAD", "HND", "2027-03-15", "2027-03-19")
+    rt = round_trip("side_rt", "economy", "google", "DAD", "HND", "2027-03-15", "2027-03-19")
     assert rt.legs == (Leg("DAD", "HND", "2027-03-15"), Leg("HND", "DAD", "2027-03-19"))
     assert rt.key == "round-trip|economy|DAD-HND@2027-03-15,HND-DAD@2027-03-19"
     assert rt.label == "DAD ⇄ HND (2027-03-15 / 2027-03-19)"
@@ -48,7 +48,7 @@ def test_build_searches_direct_gateway():
 
 
 def test_build_searches_sgn_gateway_adds_hops_on_offset_dates():
-    cfg = make_cfg(gateways=["SGN"])
+    cfg = make_cfg(entry_airports=["SGN"])
     keys = {s.key for s in build_searches(cfg)}
     assert "one-way|economy|SGN-DAD@2027-03-07" in keys   # outbound + connector_offset_days
     assert "one-way|economy|DAD-SGN@2027-03-20" in keys   # honeymoon_end + home_after_return_days
@@ -56,7 +56,7 @@ def test_build_searches_sgn_gateway_adds_hops_on_offset_dates():
 
 
 def test_build_searches_fly_home_from_and_fly_out_via():
-    cfg = make_cfg(honeymoon=[
+    cfg = make_cfg(side_trips=[
         {"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"], "fly_home_from": "SGN"},
         {"id": "mle", "name": "Maldives", "country": "Maldives", "airports": ["MLE"], "fly_out_via": "SGN"},
     ])
@@ -65,8 +65,8 @@ def test_build_searches_fly_home_from_and_fly_out_via():
     assert by_key["one-way|economy|PQC-SGN@2027-03-19"].kind == "home_hop"
     assert by_key["one-way|business|SGN-DFW@2027-03-19"].kind == "longhaul_home"
     assert "one-way|business|PQC-DFW@2027-03-19" not in by_key
-    # Honeymoon flights priced from the via hub, plus hops to/from the wedding city.
-    assert by_key["one-way|economy|SGN-MLE@2027-03-15"].kind == "honeymoon_ow"
+    # Side-trip flights priced from the via hub, plus hops to/from the primary destination.
+    assert by_key["one-way|economy|SGN-MLE@2027-03-15"].kind == "side_ow"
     assert "one-way|economy|DAD-MLE@2027-03-15" not in by_key
     assert by_key["one-way|economy|DAD-SGN@2027-03-15"].kind == "connector"
     assert by_key["one-way|economy|SGN-DAD@2027-03-19"].kind == "connector"
@@ -74,7 +74,7 @@ def test_build_searches_fly_home_from_and_fly_out_via():
 
 def test_build_searches_has_no_duplicate_keys():
     # Two destinations sharing a hub produce the same longhaul_home search; it must be priced once.
-    cfg = make_cfg(gateways=["DAD", "SGN"], honeymoon=[
+    cfg = make_cfg(entry_airports=["DAD", "SGN"], side_trips=[
         {"id": "a", "name": "A", "country": "X", "airports": ["MPH"], "fly_home_from": "MNL"},
         {"id": "b", "name": "B", "country": "X", "airports": ["PPS"], "fly_home_from": "MNL"},
     ])
@@ -94,7 +94,7 @@ def test_multicity_searches_only_with_serpapi_key(monkeypatch):
 
 
 def test_extended_stay_searches_only_outbound_hop_and_homebound_ticket(monkeypatch):
-    cfg = make_cfg(honeymoon=[{
+    cfg = make_cfg(side_trips=[{
         "id": "seoul", "name": "Seoul", "country": "South Korea", "airports": ["ICN"],
         "start_dates": ["2027-03-15"], "end_dates": ["2027-03-19"], "extended_stay": True,
     }])
@@ -111,7 +111,7 @@ def test_extended_stay_searches_only_outbound_hop_and_homebound_ticket(monkeypat
 
 def test_every_date_combination_is_searched():
     cfg = make_cfg(dates={"outbound": ["2027-03-05", "2027-03-06"],
-                          "honeymoon_start": ["2027-03-15", "2027-03-16"], "honeymoon_end": ["2027-03-19"]})
+                          "side_trip_start": ["2027-03-15", "2027-03-16"], "return_from": ["2027-03-19"]})
     keys = {s.key for s in build_searches(cfg)}
     for out in ("2027-03-05", "2027-03-06"):
         assert f"one-way|business|DFW-DAD@{out}" in keys

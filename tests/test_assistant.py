@@ -139,10 +139,10 @@ def test_mcp_handshake_and_tool_list(tools_client):
 def test_claude_can_add_and_update_but_not_edit_config_destinations(tools_client):
     err, text = call(tools_client, "add_destination", SEOUL)
     assert not err and "seoul" in text
-    assert main.cfg.honeymoon[-1].airports == ["ICN"]
+    assert main.cfg.side_trips[-1].airports == ["ICN"]
 
     err, text = call(tools_client, "update_destination", {"id": "seoul", "end_date": "2027-03-21"})
-    assert not err and main.cfg.honeymoon[-1].end_dates == ["2027-03-21"]
+    assert not err and main.cfg.side_trips[-1].end_dates == ["2027-03-21"]
 
     err, text = call(tools_client, "update_destination", {"id": "tokyo", "end_date": "2027-03-21"})
     assert err and "Move built-in destinations" in text    # tokyo comes from config.yaml until migrated
@@ -166,14 +166,14 @@ def test_removal_needs_user_approval(tools_client):
     call(tools_client, "add_destination", SEOUL)
     err, text = call(tools_client, "request_remove_destination", {"id": "seoul"})
     assert not err and "NOT been removed" in text
-    assert any(d.id == "seoul" for d in main.cfg.honeymoon)           # still there
+    assert any(d.id == "seoul" for d in main.cfg.side_trips)           # still there
     call(tools_client, "request_remove_destination", {"id": "seoul"})  # asking twice must not double-queue
 
     pending = tools_client.get("/api/actions", headers={}).json()["pending"]
     assert len(pending) == 1 and pending[0]["summary"] == "Remove Seoul"
 
     assert tools_client.post(f"/api/actions/{pending[0]['id']}/approve").status_code == 200
-    assert [d.id for d in main.cfg.honeymoon] == ["tokyo"]
+    assert [d.id for d in main.cfg.side_trips] == ["tokyo"]
     assert tools_client.post(f"/api/actions/{pending[0]['id']}/approve").status_code == 404   # one-shot
     assert tools_client.get("/api/actions").json()["recent"][0]["status"] == "applied"
 
@@ -183,7 +183,7 @@ def test_rejected_removal_keeps_destination(tools_client):
     call(tools_client, "request_remove_destination", {"id": "seoul"})
     action_id = tools_client.get("/api/actions").json()["pending"][0]["id"]
     assert tools_client.post(f"/api/actions/{action_id}/reject").status_code == 200
-    assert any(d.id == "seoul" for d in main.cfg.honeymoon)
+    assert any(d.id == "seoul" for d in main.cfg.side_trips)
 
 
 def test_config_destinations_cannot_be_removed(tools_client):
@@ -223,10 +223,10 @@ def test_bridge_command_has_no_builtin_tools_and_prompt_not_in_argv():
     cmd = claude_bridge.build_cmd("abc", "/tmp/x.json")
     assert "-p" in cmd and "hello" not in cmd
     assert cmd[cmd.index("--tools") + 1] == ""
-    assert cmd[cmd.index("--allowedTools") + 1] == "mcp__slicktrip,mcp__wedding"
+    assert cmd[cmd.index("--allowedTools") + 1] == "mcp__slicktrip,mcp__tracker"
     assert cmd[cmd.index("--setting-sources") + 1] == "project"
     assert cmd[cmd.index("--resume") + 1] == "abc" and cmd[cmd.index("--mcp-config") + 1] == "/tmp/x.json"
-    assert "mcp__wedding" not in claude_bridge.build_cmd(None)[claude_bridge.build_cmd(None).index("--allowedTools") + 1]
+    assert "mcp__tracker" not in claude_bridge.build_cmd(None)[claude_bridge.build_cmd(None).index("--allowedTools") + 1]
 
 
 def test_bridge_only_attaches_tools_for_allowed_app_url(monkeypatch):
@@ -255,5 +255,5 @@ def test_bridge_scrubs_env_and_keeps_token_off_argv(monkeypatch):
     claude_bridge.ask_claude("hello", None, "http://app:8000/mcp", "run-token")
     assert "BRIDGE_TOKEN" not in seen["env"] and "MONGO_URI" not in seen["env"]
     assert "run-token" not in " ".join(seen["cmd"]) and seen["input"] == "hello"
-    assert seen["config"]["mcpServers"]["wedding"]["headers"]["Authorization"] == "Bearer run-token"
+    assert seen["config"]["mcpServers"]["tracker"]["headers"]["Authorization"] == "Bearer run-token"
     assert seen["mode"] == "0o600"

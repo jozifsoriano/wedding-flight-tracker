@@ -9,7 +9,7 @@ from app.searches import build_searches, flex_dates
 from tests.conftest import ROOT, at, make_cfg, quote
 
 FLEX = {"outbound": ["2027-03-05", "2027-03-06", "2027-03-07"],
-        "honeymoon_end": ["2027-03-19", "2027-03-20", "2027-03-21"],
+        "return_from": ["2027-03-19", "2027-03-20", "2027-03-21"],
         "latest_home_arrival": "2027-03-21"}
 TOKYO = {"id": "tokyo", "name": "Tokyo", "country": "Japan", "airports": ["HND"]}
 OSAKA = {"id": "osaka", "name": "Osaka", "country": "Japan", "airports": ["KIX"]}
@@ -35,11 +35,11 @@ def end_date(s):
 # --- date filtering ------------------------------------------------------------------------------
 
 def test_flex_dates_union_core_and_flex():
-    cfg = make_cfg(flex={"outbound": ["2027-03-07"], "honeymoon_end": ["2027-03-20"]})
+    cfg = make_cfg(flex={"outbound": ["2027-03-07"], "return_from": ["2027-03-20"]})
     fd = flex_dates(cfg)
     assert fd.outbound == ["2027-03-05", "2027-03-07"]
-    assert fd.honeymoon_end == ["2027-03-19", "2027-03-20"]
-    assert fd.honeymoon_start == cfg.dates.honeymoon_start
+    assert fd.return_from == ["2027-03-19", "2027-03-20"]
+    assert fd.side_trip_start == cfg.dates.side_trip_start
 
 
 def test_latest_home_arrival_caps_every_plan():
@@ -48,34 +48,34 @@ def test_latest_home_arrival_caps_every_plan():
     plans = compute_plans(cfg, {}, dates=fd)
     assert plans
     for pl in plans:
-        home = pl["dates"].get("home") or pl["dates"]["honeymoon_end"]
+        home = pl["dates"].get("home") or pl["dates"]["return_from"]
         assert home <= "2027-03-21", pl["id"]
     # 3/21 honeymoon_end is open-jaw only: round-trip plans would get home 3/22
-    assert {pl["type"] for pl in plans if pl["dates"].get("honeymoon_end") == "2027-03-21"} == {"open_jaw"}
-    assert {pl["type"] for pl in plans if pl["dates"].get("home") == "2027-03-21"} == {"wedding", "rt_side"}
-    assert not [pl for pl in plans if pl["type"] == "wedding" and pl["dates"]["home"] == "2027-03-22"]
+    assert {pl["type"] for pl in plans if pl["dates"].get("return_from") == "2027-03-21"} == {"open_jaw"}
+    assert {pl["type"] for pl in plans if pl["dates"].get("home") == "2027-03-21"} == {"primary_only", "rt_side"}
+    assert not [pl for pl in plans if pl["type"] == "primary_only" and pl["dates"]["home"] == "2027-03-22"]
 
 
 def test_latest_home_arrival_caps_searches():
     cfg = flex_cfg()
     searches = build_searches(cfg, dates=flex_dates(cfg))
     for s in searches:
-        if s.kind in ("longhaul_rt", "honeymoon_rt", "honeymoon_back"):
+        if s.kind in ("longhaul_rt", "side_rt", "side_back"):
             assert end_date(s) <= "2027-03-21", s.key
     assert any(s.kind == "longhaul_home" and s.legs[0].date == "2027-03-21" for s in searches)
     assert not any(s.kind == "longhaul_rt" and s.legs[1].date == "2027-03-22" for s in searches)
-    assert not any(s.kind == "honeymoon_rt" and s.legs[1].date == "2027-03-21" for s in searches)
+    assert not any(s.kind == "side_rt" and s.legs[1].date == "2027-03-21" for s in searches)
 
 
 def test_cap_unset_allows_any_date():
-    cfg = make_cfg(flex={"honeymoon_end": ["2027-03-25"]})
+    cfg = make_cfg(flex={"return_from": ["2027-03-25"]})
     assert any(s.kind == "longhaul_home" and s.legs[0].date == "2027-03-25"
                for s in build_searches(cfg, dates=flex_dates(cfg)))
 
 
 def test_flex_plans_only_reference_flex_searches():
-    cfg = flex_cfg(honeymoon=[TOKYO, {"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"],
-                                      "fly_home_from": "SGN"}], gateways=["DAD", "SGN"])
+    cfg = flex_cfg(side_trips=[TOKYO, {"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"],
+                                      "fly_home_from": "SGN"}], entry_airports=["DAD", "SGN"])
     fd = flex_dates(cfg)
     searched = {s.key for s in build_searches(cfg, dates=fd)}
     for pl in compute_plans(cfg, {}, dates=fd):
@@ -99,28 +99,28 @@ def test_shipped_config_scheduled_search_count_unchanged_by_flex():
 # --- flex grid for the best candidates only --------------------------------------------------------
 
 def test_flex_searches_cover_only_top_candidates_of_one_destination():
-    cfg = make_cfg(flex={**FLEX, "top_candidates": 1}, honeymoon=[TOKYO, OSAKA])
+    cfg = make_cfg(flex={**FLEX, "top_candidates": 1}, side_trips=[TOKYO, OSAKA])
     price_all(cfg, lambda s: 1000)
     searches = tracker.flex_searches(cfg, "tokyo")
     keys = {s.key for s in searches}
     assert searches and len(keys) == len(searches)
     assert not [s for s in searches if "KIX" in s.key]                                    # other destination
     # one candidate = the cheapest shape (round trip + side trip): no open-jaw one-way home legs
-    assert {s.kind for s in searches} <= {"longhaul_rt", "honeymoon_rt", "honeymoon_ow", "honeymoon_back"}
+    assert {s.kind for s in searches} <= {"longhaul_rt", "side_rt", "side_ow", "side_back"}
     assert {s.legs[0].date for s in searches if s.kind == "longhaul_rt"} == set(FLEX["outbound"])
     assert {s.legs[1].date for s in searches if s.kind == "longhaul_rt"} == {"2027-03-20", "2027-03-21"}
     assert len(searches) < len(build_searches(cfg, dates=flex_dates(cfg)))
 
 
 def test_flex_searches_include_more_shapes_with_more_candidates():
-    cfg = make_cfg(flex={**FLEX, "top_candidates": 3}, honeymoon=[TOKYO])
+    cfg = make_cfg(flex={**FLEX, "top_candidates": 3}, side_trips=[TOKYO])
     price_all(cfg, lambda s: 1000)
     kinds = {s.kind for s in tracker.flex_searches(cfg, "tokyo")}
     assert {"longhaul_home", "longhaul_out"} <= kinds   # the open-jaw shape is now a candidate too
 
 
 def test_flex_searches_skip_recently_priced_and_need_priced_candidates():
-    cfg = make_cfg(flex=FLEX, honeymoon=[TOKYO])
+    cfg = make_cfg(flex=FLEX, side_trips=[TOKYO])
     assert tracker.flex_searches(cfg, "tokyo") == []                      # nothing priced: no candidates
     price_all(cfg, lambda s: 1000)
     stale = tracker.flex_searches(cfg, "tokyo")
@@ -149,7 +149,7 @@ def fake_google(monkeypatch, price=1200):
 
 
 def test_run_flex_stores_quotes_like_a_normal_run(monkeypatch, no_waiting):
-    cfg = make_cfg(flex=FLEX, honeymoon=[TOKYO])
+    cfg = make_cfg(flex=FLEX, side_trips=[TOKYO])
     price_all(cfg, lambda s: 1000)
     expected = tracker.flex_searches(cfg, "tokyo")
     calls = fake_google(monkeypatch)
@@ -169,7 +169,7 @@ def test_run_flex_stores_quotes_like_a_normal_run(monkeypatch, no_waiting):
 
 def test_run_flex_respects_serpapi_budget(monkeypatch, no_waiting):
     monkeypatch.setenv("SERPAPI_KEY", "test-key")
-    cfg = make_cfg(flex=FLEX, honeymoon=[TOKYO], providers={"serpapi_monthly_budget": 0})
+    cfg = make_cfg(flex=FLEX, side_trips=[TOKYO], providers={"serpapi_monthly_budget": 0})
     price_all(cfg, lambda s: 1000)
     fake_google(monkeypatch)
     searches = tracker.flex_searches(cfg, "tokyo")
@@ -214,7 +214,7 @@ def test_alternatives_matrix_marks_best_core_and_cap():
     cfg = flex_cfg()
     alt = alt_for(cfg)
     m = alt["matrix"]
-    assert m["outbound"] == FLEX["outbound"] and m["ends"] == FLEX["honeymoon_end"]
+    assert m["outbound"] == FLEX["outbound"] and m["ends"] == FLEX["return_from"]
     assert m["core_outbound"] == ["2027-03-05"] and m["core_ends"] == ["2027-03-19"]
     cells = {(r["outbound"], e): c for r in m["rows"] for e, c in zip(m["ends"], r["cells"])}
     assert cells["2027-03-07", "2027-03-21"]["total"] == 4000 + 3500 + 100
@@ -268,21 +268,21 @@ def test_near_dates_flag_off_without_core_prices():
 
 
 def test_alternatives_rank_by_hop_penalty():
-    cfg = flex_cfg(gateways=["DAD", "SGN"])
+    cfg = flex_cfg(entry_airports=["DAD", "SGN"])
 
     def prices(s):   # SGN gateway is $50 cheaper in business: not enough to beat the $100 Vietnam hop penalty
         base = scenario_prices(s)
         return base - 50 if s.kind == "longhaul_out" and s.legs[0].dest == "SGN" else base
     top = alt_for(cfg, prices)["top"]
-    assert top[0]["gateway"] == "DAD" and top[0]["hop_label"] == "direct"
-    assert any(t["gateway"] == "SGN" and t["hop_label"] == "hop" and t["hop_note"] for t in alt_for(cfg, prices)["top"][1:])
+    assert top[0]["entry_airport"] == "DAD" and top[0]["hop_label"] == "direct"
+    assert any(t["entry_airport"] == "SGN" and t["hop_label"] == "hop" and t["hop_note"] for t in alt_for(cfg, prices)["top"][1:])
 
 
 # --- endpoints -------------------------------------------------------------------------------------
 
 @pytest.fixture
 def client(monkeypatch):
-    cfg = make_cfg(flex=FLEX, honeymoon=[TOKYO])
+    cfg = make_cfg(flex=FLEX, side_trips=[TOKYO])
     monkeypatch.setattr(main, "cfg", cfg)
     monkeypatch.setattr(tracker, "state", {"running": False, "progress": 0, "total": 0, "current": None})
     return TestClient(main.app)
@@ -293,8 +293,8 @@ def test_alternatives_endpoint(client):
     body = client.get("/api/alternatives", params={"destination_id": "tokyo"}).json()
     assert body["top"][0]["total"] == 7600
     assert body["near_dates"]["flag"] is True
-    assert body["matrix"]["ends"] == FLEX["honeymoon_end"]
-    assert body["flex"] == {"enabled": True, "outbound": FLEX["outbound"], "honeymoon_end": FLEX["honeymoon_end"],
+    assert body["matrix"]["ends"] == FLEX["return_from"]
+    assert body["flex"] == {"enabled": True, "outbound": FLEX["outbound"], "return_from": FLEX["return_from"],
                             "latest_home_arrival": "2027-03-21", "top_candidates": 3, "running": False,
                             "last_run": None}
 
@@ -305,7 +305,7 @@ def test_alternatives_endpoint_empty_and_unknown(client):
     assert all(c is None for r in body["matrix"]["rows"] for c in r["cells"])
     assert client.get("/api/alternatives", params={"destination_id": "mars"}).status_code == 404
     assert client.get("/api/alternatives").status_code == 422
-    assert client.get("/api/alternatives", params={"destination_id": "wedding-only"}).status_code == 200
+    assert client.get("/api/alternatives", params={"destination_id": "primary-only"}).status_code == 200
 
 
 def test_alternatives_reports_last_flex_run(client):
@@ -345,7 +345,7 @@ def test_flex_run_endpoint_conflict_and_validation(client, monkeypatch):
 def test_flex_run_endpoint_needs_config_and_priced_plans(client, monkeypatch):
     monkeypatch.setattr(main.threading, "Thread", lambda **kw: pytest.fail("should not start"))
     assert client.post("/api/flex/run", params={"destination_id": "tokyo"}).status_code == 422   # nothing priced
-    monkeypatch.setattr(main, "cfg", make_cfg(honeymoon=[TOKYO]))
+    monkeypatch.setattr(main, "cfg", make_cfg(side_trips=[TOKYO]))
     assert client.post("/api/flex/run", params={"destination_id": "tokyo"}).status_code == 400   # no flex section
 
 

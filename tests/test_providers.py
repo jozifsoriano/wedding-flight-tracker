@@ -9,7 +9,7 @@ from app.providers import google, google_flights_url, parse_price, serpapi
 from app.searches import Leg, Search, one_way, round_trip
 
 OW = one_way("longhaul_out", "business", "google", "DFW", "DAD", "2027-03-05")
-RT = round_trip("honeymoon_rt", "economy", "serpapi", "DAD", "HND", "2027-03-15", "2027-03-19")
+RT = round_trip("side_rt", "economy", "serpapi", "DAD", "HND", "2027-03-15", "2027-03-19")
 MC = Search("multicity", "multi-city", "business",
             (Leg("DFW", "DAD", "2027-03-05"), Leg("HND", "DFW", "2027-03-19")), "serpapi")
 

@@ -5,7 +5,7 @@ The tracker app calls this small service; it runs `claude -p` headless with two 
 | MCP server | Where | Auth | Used for |
 |---|---|---|---|
 | `slicktrip` | `https://slicktrip.com/mcp` | OAuth, done once on this VM (user scope) | flight/trip research |
-| `wedding` | the tracker app, `APP_BASE_URL/mcp` | per-question token the app mints and revokes | list/add/update destinations, refresh prices, request removals |
+| `tracker` | the tracker app, `APP_BASE_URL/mcp` | per-question token the app mints and revokes | list/add/update destinations, refresh prices, request removals |
 
 Claude gets **no built-in tools** (no shell, no files). Removals are never executed by Claude: it queues them and you
 click Approve in the app's **Ask Claude** tab.
@@ -41,4 +41,4 @@ Then in the tracker's `.env`: `BRIDGE_URL=http://<claude-vm-ip>:8791`, `BRIDGE_T
 
 `BRIDGE_TOKEN` (required) · `BRIDGE_ALLOWED_APP_URL` (the bridge attaches the app's tools only to this URL) ·
 `BRIDGE_ALLOWED_CLIENTS` (comma list of caller IPs; empty = any) · `BRIDGE_PORT` (8791) · `BRIDGE_HOST` ·
-`BRIDGE_TIMEOUT` (180 s) · `BRIDGE_MAX_CONCURRENT` (1) · `CLAUDE_BIN` · `MCP_SERVER_NAME` (slicktrip)
+`BRIDGE_TIMEOUT` (180 s) · `BRIDGE_MAX_CONCURRENT` (1) · `BRIDGE_TRIP_CONTEXT` (optional one-line trip description added to the system prompt) · `CLAUDE_BIN` · `MCP_SERVER_NAME` (slicktrip)

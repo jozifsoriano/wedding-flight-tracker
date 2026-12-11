@@ -4,7 +4,7 @@ from tests.conftest import make_cfg, priced, quote
 
 
 def sgn_cfg(**overrides):
-    return make_cfg(gateways=["DAD", "SGN"], **overrides)
+    return make_cfg(entry_airports=["DAD", "SGN"], **overrides)
 
 
 def priced_by_kind(cfg, default=100, **by_kind):
@@ -19,11 +19,11 @@ def priced_by_kind(cfg, default=100, **by_kind):
 
 
 def open_jaw_by_gateway(plans):
-    return {pl["gateway"]: pl for pl in plans if pl["type"] == "open_jaw"}
+    return {pl["entry_airport"]: pl for pl in plans if pl["type"] == "open_jaw"}
 
 
 def best_open_jaw_gateway(plans):
-    return best_by(plans, "destination_id", "type")[("tokyo", "open_jaw")]["gateway"]
+    return best_by(plans, "destination_id", "type")[("tokyo", "open_jaw")]["entry_airport"]
 
 
 def test_hop_fields_and_labels():
@@ -33,7 +33,7 @@ def test_hop_fields_and_labels():
     assert oj["DAD"]["rank_score"] == oj["DAD"]["total"]
     hop = oj["SGN"]
     assert hop["hop_count"] == 1 and hop["hop_label"] == "hop"
-    assert hop["hops"] == [{"type": "connector", "role": "SGN → DAD hop", "price": 100, "vietnam": True, "penalty": 100}]
+    assert hop["hops"] == [{"type": "connector", "role": "SGN → DAD hop", "price": 100, "regional": True, "penalty": 100}]
     assert hop["total"] == 400 and hop["hop_penalty"] == 100 and hop["rank_score"] == 500
 
 
@@ -52,7 +52,7 @@ def test_hop_plan_wins_only_when_savings_exceed_penalty():
     oj = open_jaw_by_gateway(plans)
     assert oj["SGN"]["total"] < oj["DAD"]["total"]
     assert best_open_jaw_gateway(plans) == "DAD"
-    assert cheapest(plans)["gateway"] == "DAD"
+    assert cheapest(plans)["entry_airport"] == "DAD"
     assert oj["SGN"]["hop_note"] == "hop saves $50"
     assert oj["SGN"]["total"] == oj["SGN"]["rank_score"] - 100   # total stays the real price
 
@@ -63,22 +63,22 @@ def test_hop_plan_wins_only_when_savings_exceed_penalty():
     assert open_jaw_by_gateway(plans)["SGN"]["hop_note"] == "hop costs $200 more"
 
 
-def test_vietnam_hop_uses_vietnam_penalty_other_hops_use_max():
+def test_regional_hop_uses_regional_penalty_other_hops_use_max():
     cfg = make_cfg(
-        hop_penalty={"max_usd": 300, "vietnam_usd": 40},
-        honeymoon=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"], "fly_home_from": "SGN"},
+        hop_penalty={"max_usd": 300, "regional_usd": 40},
+        side_trips=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"], "fly_home_from": "SGN"},
                    {"id": "usm", "name": "Samui", "country": "Thailand", "airports": ["USM"], "fly_home_from": "BKK"}])
     plans = {pl["destination_id"]: pl
              for pl in compute_plans(cfg, priced(build_searches(cfg))) if pl["type"] == "open_jaw"}
-    assert plans["pqc"]["hop_penalty"] == 40 and plans["pqc"]["hops"][0]["vietnam"] is True
+    assert plans["pqc"]["hop_penalty"] == 40 and plans["pqc"]["hops"][0]["regional"] is True
     assert plans["pqc"]["hops"][0]["type"] == "home_hop"
     assert plans["pqc"]["rank_score"] == plans["pqc"]["total"] + 40
-    assert plans["usm"]["hop_penalty"] == 300 and plans["usm"]["hops"][0]["vietnam"] is False
+    assert plans["usm"]["hop_penalty"] == 300 and plans["usm"]["hops"][0]["regional"] is False
 
 
 def test_hop_penalty_is_capped_at_max():
-    cfg = make_cfg(gateways=["SGN"], hop_penalty={"max_usd": 150, "vietnam_usd": 100},
-                   honeymoon=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"],
+    cfg = make_cfg(entry_airports=["SGN"], hop_penalty={"max_usd": 150, "regional_usd": 100},
+                   side_trips=[{"id": "pqc", "name": "Phu Quoc", "country": "Vietnam", "airports": ["PQC"],
                                "fly_home_from": "SGN"}])
     pl = [p for p in compute_plans(cfg, priced(build_searches(cfg))) if p["type"] == "rt_side"][0]
     assert pl["hop_count"] == 2 and sum(h["penalty"] for h in pl["hops"]) == 200
@@ -86,7 +86,7 @@ def test_hop_penalty_is_capped_at_max():
 
 
 def test_via_hops_are_recorded_for_fly_out_via():
-    cfg = make_cfg(honeymoon=[{"id": "mle", "name": "Maldives", "country": "Maldives",
+    cfg = make_cfg(side_trips=[{"id": "mle", "name": "Maldives", "country": "Maldives",
                                "airports": ["MLE"], "fly_out_via": "SGN"}])
     rt_side = {p["type"]: p for p in compute_plans(cfg, priced(build_searches(cfg)))}["rt_side"]
     assert [h["type"] for h in rt_side["hops"]] == ["via", "via"]

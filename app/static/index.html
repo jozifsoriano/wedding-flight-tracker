@@ -3,22 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wedding Flights</title>
+<title>Trip Flights</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
-<link rel="stylesheet" href="/static/style.css?v=6">
+<link rel="stylesheet" href="/static/style.css?v=7">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
 <body>
+<div id="archive-banner" class="banner" hidden>Archived: this tracker is a read-only record. Prices are no longer refreshed.</div>
 <header class="top">
   <div class="wrap">
     <div class="brand">
-      <h1>Wedding Flights</h1>
+      <h1 id="app-title">Trip Flights</h1>
       <p id="trip-summary" class="muted">Loading…</p>
     </div>
     <div class="run">
-      <label class="check small" title="Hide plans that need a hop flight (e.g. DFW → SGN → DAD)"><input type="checkbox" id="f-nohop"> No-hop only</label>
+      <label class="check small" title="Hide plans that need a hop flight (e.g. home → entry airport → primary destination)"><input type="checkbox" id="f-nohop"> No-hop only</label>
       <span id="run-status" class="muted small"></span>
-      <button id="run-btn" class="btn">Refresh prices</button>
+      <button id="run-btn" class="btn write-only">Refresh prices</button>
       <button id="logout-btn" class="btn" hidden>Log out</button>
     </div>
   </div>
@@ -26,12 +27,13 @@
     <button role="tab" data-tab="best" aria-selected="true">Best trips</button>
     <button role="tab" data-tab="plans">All plans</button>
     <button role="tab" data-tab="history">Price history</button>
-    <button role="tab" data-tab="ideas">Honeymoon ideas</button>
-    <button role="tab" data-tab="add-city">Add a city</button>
-    <button role="tab" data-tab="import">Import</button>
+    <button role="tab" data-tab="ideas">Side trips</button>
+    <button role="tab" data-tab="bookings">Bookings</button>
+    <button role="tab" data-tab="add-city" class="write-only">Add a city</button>
+    <button role="tab" data-tab="import" class="write-only">Import</button>
     <button role="tab" data-tab="slicktrip">SlickTrip prices</button>
     <button role="tab" data-tab="searches">Searches</button>
-    <button role="tab" data-tab="ask">Ask Claude</button>
+    <button role="tab" data-tab="ask" class="write-only">Ask Claude</button>
   </nav>
 </header>
 
@@ -45,7 +47,7 @@
     <div class="filters">
       <label>Destination <select id="f-dest"><option value="">All</option></select></label>
       <label>Plan <select id="f-type"><option value="">All</option></select></label>
-      <label>Gateway <select id="f-gw"><option value="">All</option></select></label>
+      <label>Entry airport <select id="f-gw"><option value="">All</option></select></label>
       <label class="check"><input type="checkbox" id="f-complete" checked> Fully priced only</label>
     </div>
     <div class="table-wrap"><table id="plans-table" class="data"></table></div>
@@ -57,15 +59,46 @@
     </div>
     <div class="panel">
       <h2 id="h-title" class="chart-title"></h2>
-      <p class="muted small">Cheapest full trip for 2 per plan type, at each refresh.</p>
+      <p class="muted small">Cheapest full trip for the whole party per plan type, at each refresh.</p>
       <div class="chart-box"><canvas id="h-chart"></canvas></div>
       <p id="h-empty" class="muted" hidden>No history yet — it fills in after each refresh.</p>
     </div>
   </section>
 
   <section id="tab-ideas" class="tab" hidden>
-    <p class="muted intro">Prices are the cheapest full trip for both of you (business long-haul + economy regional), including the honeymoon flights.</p>
+    <p class="muted intro">Prices are the cheapest full trip for the whole party (long-haul + regional cabins), including the side-trip flights.</p>
     <div id="ideas-grid" class="grid ideas"></div>
+  </section>
+
+  <section id="tab-bookings" class="tab" hidden>
+    <div class="panel">
+      <h2>Bookings</h2>
+      <p class="muted">What you actually booked, next to the best price the tracker sees now. Totals are in USD for all travelers.</p>
+      <p id="bk-summary" class="small"></p>
+    </div>
+    <div class="table-wrap"><table id="bk-table" class="data"></table></div>
+    <div class="panel write-only">
+      <h2>Add a booking</h2>
+      <form id="bk-form">
+        <div class="form-grid">
+          <label>Vendor <input id="bk-vendor" required maxlength="80" placeholder="Airline or travel agency"></label>
+          <label>Total paid (USD, all travelers) <input id="bk-total" type="number" min="1" step="0.01" required></label>
+          <label>Cabin <select id="bk-cabin"><option>economy</option><option>premium-economy</option><option selected>business</option><option>first</option></select></label>
+          <label>Travelers <input id="bk-travelers" type="number" min="1" max="9" value="2" required></label>
+          <label>Status <select id="bk-status"><option>planned</option><option selected>booked</option><option>ticketed</option><option>flown</option><option>cancelled</option></select></label>
+          <label>Booked on <input id="bk-booked-at" type="date"></label>
+          <label>Confirmation <input id="bk-confirmation" maxlength="40"></label>
+          <label>Notes <input id="bk-notes" maxlength="1000"></label>
+        </div>
+        <label class="stack">Flights, one per line: <code>FROM TO YYYY-MM-DD FLIGHT [airline]</code>
+          <textarea id="bk-legs" rows="4" required spellcheck="false" placeholder="JFK LIS 2027-05-01 TP208 TAP Air Portugal&#10;LIS JFK 2027-05-10 TP209"></textarea>
+        </label>
+        <div class="form-actions">
+          <button id="bk-add" class="btn" type="submit">Add booking</button>
+          <span id="bk-msg" class="muted small" role="status"></span>
+        </div>
+      </form>
+    </div>
   </section>
 
   <section id="tab-add-city" class="tab" hidden>
@@ -79,16 +112,16 @@
     </div>
     <div class="panel">
       <h2>Add a city / flight plan</h2>
-      <p class="muted">Track a city after the wedding on its own dates. The dashboard prices the DAD hop and compares separate long-haul tickets with a multi-city ticket.</p>
+      <p class="muted">Track a side-trip city on its own dates. The dashboard prices the hop from the primary destination and compares separate long-haul tickets with a multi-city ticket.</p>
       <form id="add-city-form">
         <div class="form-grid">
           <label>City <input id="city-name" name="name" required maxlength="80" placeholder="Seoul"></label>
           <label>Country <input id="city-country" name="country" required maxlength="80" placeholder="South Korea"></label>
           <label>Airport code(s) <input id="city-airports" name="airports" required placeholder="ICN" aria-describedby="airport-help"></label>
-          <label>Leave wedding city <input id="city-start-date" name="start_date" type="date" required></label>
+          <label>Leave primary destination <input id="city-start-date" name="start_date" type="date" required></label>
           <label>Leave destination for home <input id="city-end-date" name="end_date" type="date" required></label>
         </div>
-        <label class="form-check"><input id="city-extended" name="extended_stay" type="checkbox" checked> Extended stay (do not price a return hop to Da Nang)</label>
+        <label class="form-check"><input id="city-extended" name="extended_stay" type="checkbox" checked> Extended stay (do not price a return hop to the primary destination)</label>
         <div class="form-actions">
           <button id="add-city-btn" class="btn" type="submit">Add city</button>
           <span id="add-city-msg" class="muted small" role="status"></span>
@@ -121,13 +154,13 @@
         <p class="muted small">JSON: an object with <code>destinations</code> and/or <code>searches</code> (or a bare array of destinations). Airports can be a list or <code>"HND;NRT"</code>. A search's <code>id</code> is made from its name if missing. Code fences and chatter around the JSON are ignored.</p>
 <pre class="code" id="import-example">{
   "destinations": [
-    {"name": "Seoul", "country": "South Korea", "airports": ["ICN", "GMP"],
-     "start_date": "2027-03-15", "end_date": "2027-03-19", "extended_stay": true}
+    {"name": "Porto", "country": "Portugal", "airports": ["OPO"],
+     "start_date": "2027-05-05", "end_date": "2027-05-08", "extended_stay": true}
   ],
   "searches": [
-    {"name": "Open jaw Tokyo", "shape": "multi-city", "cabin": "business", "travelers": 2,
-     "legs": [{"origin": "DFW", "destination": "DAD", "date": "2027-03-05"},
-              {"origin": "TYOA", "destination": "DFW", "date": "2027-03-19"}],
+    {"name": "Open jaw Porto", "shape": "multi-city", "cabin": "business", "travelers": 2,
+     "legs": [{"origin": "JFK", "destination": "LIS", "date": "2027-05-01"},
+              {"origin": "OPO", "destination": "JFK", "date": "2027-05-10"}],
      "note": "optional"}
   ]
 }</pre>
@@ -140,8 +173,8 @@ search_id,name,shape,cabin,travelers,origin,destination,date,note</pre>
         <summary>Prompt to paste into Claude</summary>
         <p class="muted small">Paste this at the end of a chat, then copy Claude's answer into the box above.</p>
 <pre class="code" id="import-prompt">Output the destinations and flight searches we agreed on as JSON in this format, and nothing else:
-{"destinations": [{"name": "Seoul", "country": "South Korea", "airports": ["ICN"], "start_date": "YYYY-MM-DD (leave the wedding city)", "end_date": "YYYY-MM-DD (leave the destination for home)", "extended_stay": true}],
- "searches": [{"name": "Short name", "shape": "round-trip | one-way | multi-city", "cabin": "economy | premium-economy | business | first", "travelers": 2, "legs": [{"origin": "DFW", "destination": "DAD", "date": "YYYY-MM-DD"}], "note": ""}]}
+{"destinations": [{"name": "Porto", "country": "Portugal", "airports": ["OPO"], "start_date": "YYYY-MM-DD (leave the primary destination)", "end_date": "YYYY-MM-DD (leave the destination for home)", "extended_stay": true}],
+ "searches": [{"name": "Short name", "shape": "round-trip | one-way | multi-city", "cabin": "economy | premium-economy | business | first", "travelers": 2, "legs": [{"origin": "JFK", "destination": "LIS", "date": "YYYY-MM-DD"}], "note": ""}]}
 Use 3-letter airport codes. A round-trip has an outbound leg and the reverse return leg; a multi-city search has 2-5 legs in date order.</pre>
         <div class="form-actions"><button id="import-copy" class="btn ghost" type="button">Copy prompt</button> <span id="import-copy-msg" class="muted small" role="status"></span></div>
       </details>
@@ -153,7 +186,7 @@ Use 3-letter airport codes. A round-trip has an outbound leg and the reverse ret
       <h2>SlickTrip prices</h2>
       <p class="muted">Itineraries priced by Claude through SlickTrip (via the bridge). <b>Every price is the total for all travelers on that search, in USD</b> &mdash; not per person. Arrows compare with the previous price; &ldquo;lowest&rdquo; is the cheapest seen so far.</p>
       <div class="form-actions">
-        <button id="st-refresh" class="btn" type="button">Refresh SlickTrip prices</button>
+        <button id="st-refresh" class="btn write-only" type="button">Refresh SlickTrip prices</button>
         <span id="st-msg" class="muted small" role="status"></span>
       </div>
     </div>
@@ -172,7 +205,7 @@ Use 3-letter airport codes. A round-trip has an outbound leg and the reverse ret
       <p id="ask-caps" class="muted small"></p>
       <div id="ask-log" class="small" aria-live="polite"></div>
       <form id="ask-form">
-        <label>Question <input id="ask-input" required maxlength="2000" placeholder="Is the Tokyo honeymoon fare a good deal?"></label>
+        <label>Question <input id="ask-input" required maxlength="2000" placeholder="Is the Tokyo fare a good deal?"></label>
         <div class="form-actions">
           <button id="ask-btn" class="btn" type="submit">Ask</button>
           <button id="ask-reset" class="btn" type="button">New chat</button>
@@ -192,6 +225,6 @@ Use 3-letter airport codes. A round-trip has an outbound leg and the reverse ret
 <footer class="wrap muted small">
   Prices are totals for all travelers (Google Flights, in your currency; SlickTrip, in USD) and change constantly — always confirm on the airline/OTA before booking.
 </footer>
-<script src="/static/app.js?v=9"></script>
+<script src="/static/app.js?v=10"></script>
 </body>
 </html>
