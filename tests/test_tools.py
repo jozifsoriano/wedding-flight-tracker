@@ -159,3 +159,10 @@ def test_tools_token_stops_working_after_the_question(logged_in, client, monkeyp
     assert client.post("/api/ask", json={"question": "hi"}).status_code == 200
     after = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert seen["during"] == 200 and after.status_code == 401
+
+
+def test_mcp_malformed_params_get_a_protocol_error_not_a_crash():
+    from app import mcp
+    for params in ([1], "x", {"name": ["a"]}):
+        reply = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, {})
+        assert "error" in reply
