@@ -74,7 +74,8 @@ def valid_session(cookie: str | None, now: float | None = None) -> bool:
         return False
     try:
         expires, nonce, sig = cookie.split(".")
-        return hmac.compare_digest(sig, _sign(f"{expires}.{nonce}")) and int(expires) > (now or time.time())
+        return hmac.compare_digest(sig.encode(), _sign(f"{expires}.{nonce}").encode()) \
+            and int(expires) > (now or time.time())
     except ValueError:
         return False
 
