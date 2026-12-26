@@ -46,3 +46,18 @@ def test_delivery_failure_is_swallowed(monkeypatch):
     cfg = make_cfg(alerts={"ntfy_url": "https://ntfy.example.test/topic"})
     capture_posts(monkeypatch, fail=True)
     alerts.notify(cfg, "t", "m")   # must not raise: a dead ntfy server shouldn't break a run
+
+
+def test_discord_still_sent_when_ntfy_is_down(monkeypatch):
+    cfg = make_cfg(alerts={"ntfy_url": "https://ntfy.example.test/topic",
+                           "discord_webhook": "https://discord.example.test/hook"})
+    posts = []
+
+    def post(url, **kw):
+        posts.append(url)
+        if "ntfy" in url:
+            raise ConnectionError("down")
+
+    monkeypatch.setattr(alerts.httpx, "post", post)
+    alerts.notify(cfg, "t", "m")
+    assert "https://discord.example.test/hook" in posts

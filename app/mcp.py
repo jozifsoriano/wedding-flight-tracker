@@ -52,6 +52,8 @@ def handle(message: Any, tools: dict[str, Tool]) -> dict | None:
     method, msg_id, params = message["method"], message.get("id"), message.get("params") or {}
     if msg_id is None:   # notification (e.g. notifications/initialized)
         return None
+    if not isinstance(params, dict):
+        return _error(msg_id, -32602, "params must be an object")
     if method == "initialize":
         asked = params.get("protocolVersion")
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
@@ -67,7 +69,8 @@ def handle(message: Any, tools: dict[str, Tool]) -> dict | None:
              "annotations": {"readOnlyHint": t.read_only, "destructiveHint": False}}
             for t in tools.values()]}}
     if method == "tools/call":
-        tool = tools.get(params.get("name"))
+        name = params.get("name")
+        tool = tools.get(name) if isinstance(name, str) else None
         if tool is None:
             return _error(msg_id, -32602, f"Unknown tool: {params.get('name')}")
         return {"jsonrpc": "2.0", "id": msg_id, "result": _call(tool, params.get("arguments"))}

@@ -132,3 +132,8 @@ def test_migration_keeps_existing_app_destinations(migratable):
     assert client.post("/api/destinations", json={"name": "Osaka", "country": "Japan", "airports": ["KIX"],
                                                   "start_date": "2027-03-15", "end_date": "2027-03-19"}).status_code == 201
     assert client.get("/api/migration").json()["migrated"] is True
+
+
+def test_non_ascii_session_cookie_is_rejected_not_a_crash(secured):
+    # hmac.compare_digest raises TypeError on non-ASCII str, which used to surface as a 500 from the login middleware
+    assert auth.valid_session("1.abc.\u00e9\u00e9") is False
